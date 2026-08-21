@@ -253,6 +253,40 @@ correctness 门通过，但不能签发吞吐提升。结果符合当前全局 t
 物理 SPK 仍保序。机器证据见
 [`evidence/20260821-data-parallel-different-input-throughput-hil.json`](evidence/20260821-data-parallel-different-input-throughput-hil.json)。
 
+### 公平空分并行的 Node ParallelSpike 路径
+
+上一节 `1.008x` 是纯空间并行的正确基线。为不破坏变量控制，新增的 Node 路径仍使用两个
+独立 task，不把它们合并为 TickDomain member，只做有界物理 round 合并：
+
+```text
+并行准入条件：
+  1. 两个 SPK task 均已 Deploy；
+  2. tick_length 相同；
+  3. time_parity 相同；
+  4. tick_count 相同；
+  5. 所有 tick/enable/disable/DMA port 两两不相交。
+```
+
+满足时，Node 把两个 task 的 SPK 合并为一个 `DmaPhase::Spike` round，并用同一 port owner
+表把 DMA 输出拆分回各自 `ExecutionReport`；全局 tick owner、enable/sync/disable 仍只执行
+一次。任一条件不满足，`execute_batch` 自动回退逐 task 串行。
+
+该路径的离线测试为
+`tests/runtime_flow.rs::spike_batch_merges_aligned_disjoint_ports_into_one_parallel_round`；
+真板公平 2x 门尚未执行，不能把 TickDomain bulk 的 `5.946x` 归因到这条路径。
+
+### 公平空分并行 2x 尚未签收
+
+当前可签收的是：
+
+- 公平纯空间并行为 `1.008x`，correctness 通过、吞吐无提升；
+- TickDomain bulk 为 `5.946x`，但它是时间窗口批处理，不是空分并行。
+
+要在公平变量控制下签 2x，需要新的真板 HIL：固定相同窗口大小、相同输入、相同 reset 边界，
+比较“A 后 B”和“A/B 同批提交”，且两个 task 保持独立物理任务身份。
+
+
+
 ### 2x 实现：成员感知的原子 bulk 窗口
 
 独立 task 的并发 SPK 无法突破全局 tick 串行边界，因此 2x 路径不再让两个 DMA stream

@@ -39,10 +39,10 @@ Darwin3
 | 核心分配 | 按真实使用核心集合记账，可回收包围盒内部空洞 | 物理坐标仍为逻辑坐标加统一 offset |
 | 动态放置 | best-fit、同模型多实例、大小核与保留核检查 | 不支持任意 `VCore -> PCore` 映射、旋转或运行时迁移 |
 | DPK 部署 | 读取 `.dpk`/解包配置，生成 bundle、registry 和 Deploy wire | 不包含官方 DPK；需要用户自行提供合法模型包 |
-| 多任务 | 多任务同时驻留、独立释放、批量创建、资源账本 | 单板、单芯片；SPK 保序执行 |
+| 多任务 | 多任务同时驻留、独立释放、批量创建、资源账本 | 单板、单芯片；未满足准入条件时 SPK 保序执行 |
 | TickDomain | 同入口、同 tick、同相位成员的 epoch barrier；支持 1..64 epoch 原子 bulk 窗口，每窗只生成一个物理 SPK/READ | 属于锁步逻辑时间域，不是独立物理时钟 |
 | Cluster RPC | `task_create`、`task_input_spike`、`task_output_spike`、`task_release`、tick 设置、registry 管理 | 动态批量事务仍有受限路径 |
-| Node 主路径 | Node Type 0–9、Deploy/SPK/Read/Destroy、四路 DMA、动态输入 flit | 多端口 SPK 并行会破坏全局时间语义，当前强制串行 |
+| Node 主路径 | Node Type 0–9、Deploy/SPK/Read/Destroy、四路 DMA、动态输入 flit | 仅允许 tick/phase 对齐且 DMA 端口不相交的 SPK 合并为一个物理 round；其余回退串行 |
 | 部署优化 | 不相交端口的 Deploy batch、流式部署、内容寻址预解析缓存 | 缓存默认关闭，冷流式路径主要控制峰值内存 |
 | 恢复与诊断 | task WAL、部署摘要、Node 状态查询、wire diff、JSONL trace | 尚不支持无损接管正在运行的任务 |
 | Tensor/统计 | Type 12/13 单板终端路径与 Type 15/16 wire 离线实现 | 真实 Tensor App HIL 和自动 manage 上报未完成 |
@@ -74,6 +74,13 @@ SPK，并用一次 READ 后按成员命名空间解复用。旧的底层 bulk HI
 均保持逐 tick bit-exact；aggregate speedup 为 `5.946x`，16-epoch 窗口为 `7.781x`，
 超过 `2.0x` 发布门。测试结束后 member-aware cleanup 恢复到 `1 node / 0 task / 0 core`。
 完整报告见 `darwin-cluster-rs/docs/evidence/20260821-tickdomain-bulk-2x-hil.json`。
+
+注意：上述 `5.946x` 是 TickDomain 时间窗口批处理结果，不是纯空分并行签收值。
+公平空分并行测试的当前真板基线为 `1.008x`。本仓库已加入 Node 侧有界
+`ParallelSpike` 路径：仅当两个 SPK 任务 tick_length、time_parity、tick_count 全部一致
+且 DMA 端口不相交时合并为一个物理 round；否则自动回退到逐任务串行。该路径的公平
+真板 2x 门尚未执行。
+
 
 ## 离线构建和验证
 

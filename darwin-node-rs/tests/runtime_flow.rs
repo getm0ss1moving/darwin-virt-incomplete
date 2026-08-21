@@ -130,7 +130,7 @@ fn deploy_batch_with_a_shared_dma_port_falls_back_in_order() {
 }
 
 #[test]
-fn spike_batch_preserves_global_time_by_serializing_hardware_execution() {
+fn spike_batch_merges_aligned_disjoint_ports_into_one_parallel_round() {
     let mut runtime = NodeRuntime::new(MockDma::default());
     for (task_id, port) in [(1, 0), (2, 2)] {
         let deploy = batch_deploy_wire(task_id, port, 1);
@@ -148,10 +148,7 @@ fn spike_batch_preserves_global_time_by_serializing_hardware_execution() {
 
     let batch = runtime.execute_batch(&messages);
 
-    let BatchExecutionMode::Sequential { reason } = batch.mode else {
-        panic!("SPK batches must preserve the global hardware time source");
-    };
-    assert!(reason.contains("independent DMA tick markers"));
+    assert_eq!(batch.mode, BatchExecutionMode::ParallelSpike);
     assert!(batch.reports.iter().all(Result::is_ok));
     assert_eq!(
         runtime
@@ -165,25 +162,20 @@ fn spike_batch_preserves_global_time_by_serializing_hardware_execution() {
             DmaPhase::Enable,
             DmaPhase::Spike { ticks: 3 },
             DmaPhase::Disable,
-            DmaPhase::TickLength,
-            DmaPhase::Enable,
-            DmaPhase::Spike { ticks: 3 },
-            DmaPhase::Disable,
         ]
     );
-    assert!(runtime
-        .backend()
-        .rounds
-        .iter()
-        .all(|round| round.transfers.len() == 1));
+    assert_eq!(
+        runtime
+            .backend()
+            .rounds
+            .iter()
+            .map(|round| round.transfers.len())
+            .collect::<Vec<_>>(),
+        vec![2, 2, 2, 2]
+    );
     assert_eq!(
         runtime.backend().synchronizations,
-        [
-            ChipSyncPhase::BeforeSpike,
-            ChipSyncPhase::AfterSpike,
-            ChipSyncPhase::BeforeSpike,
-            ChipSyncPhase::AfterSpike,
-        ]
+        [ChipSyncPhase::BeforeSpike, ChipSyncPhase::AfterSpike]
     );
     assert_eq!(runtime.current_time_parity(), 1);
     assert_eq!(runtime.task(1).unwrap().time_parity, 1);
@@ -213,7 +205,7 @@ fn spike_batch_with_different_tick_counts_preserves_sequential_semantics() {
     let BatchExecutionMode::Sequential { reason } = batch.mode else {
         panic!("different tick counts must force sequential execution");
     };
-    assert!(reason.contains("independent DMA tick markers"));
+    assert!(reason.contains("equal tick counts"));
     assert!(batch.reports.iter().all(Result::is_ok));
     assert_eq!(
         runtime
