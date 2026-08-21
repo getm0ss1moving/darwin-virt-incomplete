@@ -273,7 +273,12 @@ correctness 门通过，但不能签发吞吐提升。结果符合当前全局 t
 
 该路径的离线测试为
 `tests/runtime_flow.rs::spike_batch_merges_aligned_disjoint_ports_into_one_parallel_round`；
-真板公平 2x 门尚未执行，不能把 TickDomain bulk 的 `5.946x` 归因到这条路径。
+真板公平 2x 门已在 2026-08-21 执行并 **失败**：`spike_batch_merges_aligned_disjoint_ports_into_one_parallel_round`
+在 Mock 上通过，但真实板卡上两个 task 的并行 SPK 输出与串行 golden 不一致
+（首个物理 tick 由空变为非空），证据见
+[`evidence/20260821-fair-spatial-parallel-2x-hil.json`](evidence/20260821-fair-spatial-parallel-2x-hil.json)。
+
+因此 `ParallelSpike` 不能作为空分并行 2x 签收，默认 `max_parallel_batch=1` 的安全边界继续保留。
 
 ### 公平空分并行 2x 尚未签收
 
