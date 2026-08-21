@@ -1,0 +1,58 @@
+{
+  "schema": "darwin.evidence.v1",
+  "date": "2026-08-02",
+  "subject": "node-fault-injection-and-recovery",
+  "status": "pass",
+  "hardware": false,
+  "matrix": [
+    {
+      "fault": "deploy_tx_timeout",
+      "port": 2,
+      "wire_error_code": 7,
+      "recovery_fence": true,
+      "type9_recovery": true
+    },
+    {
+      "fault": "spike_rx_timeout",
+      "port": 2,
+      "wire_error_code": 7,
+      "disable_attempted": true,
+      "recovery_fence": true,
+      "type9_recovery": true
+    },
+    {
+      "fault": "read_rx_error",
+      "ports": [2, 3],
+      "failed_port": 3,
+      "wire_error_code": 6,
+      "partial_round_committed": false,
+      "recovery_fence": true,
+      "type9_recovery": true
+    },
+    {
+      "fault": "before_spike_axi_write_error",
+      "wire_error_code": 6,
+      "disable_attempted": true,
+      "recovery_fence": true,
+      "type9_recovery": true
+    },
+    {
+      "fault": "zmq_reply_peer_disconnect",
+      "transport": "real libzmq IPC",
+      "same_reply_retried": true,
+      "hardware_recovery_changed": false,
+      "peer_reconnected": true
+    }
+  ],
+  "linux_proxy_status": {
+    "status_2_tx": "TxTimeout",
+    "status_2_rx": "RxTimeout",
+    "status_3_tx": "DMA TX error",
+    "status_3_rx": "DMA RX error"
+  },
+  "limits": [
+    "DMA and AXI failures use FaultInjectDma over MockDma, not physical hardware.",
+    "No official Node fault capture is available for byte-for-byte error comparison.",
+    "Physical post-fault Type 9 plus SNN inference remains a hardware qualification gate."
+  ]
+}

@@ -1,0 +1,13 @@
+/target/
+/.toolchain/
+/bundles/
+*.pyc
+__pycache__/
+*.swp
+*.log
+!darwin-node-rs/fixtures/official-node.log
+
+# 运行时状态不得提交。
+task-journal.json
+registry.json
+recipes.json

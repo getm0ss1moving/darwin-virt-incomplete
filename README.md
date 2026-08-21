@@ -1,0 +1,205 @@
+# darwin-virt-incomplete
+
+Darwin3 单板虚拟化实验实现。本仓库把 Host 侧 `darwin-cluster-rs` 和下位机侧
+`darwin-node-rs` 整理为一个 Cargo workspace，便于统一构建、离线测试和受控部署。
+
+> 当前状态：研究验证版。已经具备静态/动态平移放置、精确核心记账、多任务生命周期、
+> TickDomain 同步推进、Node 协议与四路 DMA 主路径；尚未实现任意虚拟核映射、独立物理
+> 时钟、运行时迁移和抢占式超分配，因此仓库名保留 `incomplete`。
+
+## 架构
+
+```text
+RuntimeOS / 应用
+        │ RuntimeOS 兼容 RPC
+        ▼
+darwin-cluster-rs（Host）
+  ├─ DPK 解析与离线 materialization
+  ├─ exact-mask 核心分配与多任务 registry
+  ├─ task_create/input/output/release 生命周期
+  ├─ TickDomain epoch barrier 与单入口合并
+  └─ WAL、版本目录、输出解码和统一追踪
+        │ DrwMessage / ZMQ
+        ▼
+darwin-node-rs（Node ARM）
+  ├─ Node wire 协议与任务状态机
+  ├─ 四路 DMA、AXI 同步和 tick marker
+  ├─ Deploy/SPK/Read/Destroy
+  ├─ Mock DMA、故障注入和 wire 记录
+  └─ Linux DMA 后端（显式启用）
+        │
+        ▼
+Darwin3
+```
+
+## 当前可用功能
+
+| 模块 | 当前功能 | 已知边界 |
+|---|---|---|
+| 核心分配 | 按真实使用核心集合记账，可回收包围盒内部空洞 | 物理坐标仍为逻辑坐标加统一 offset |
+| 动态放置 | best-fit、同模型多实例、大小核与保留核检查 | 不支持任意 `VCore -> PCore` 映射、旋转或运行时迁移 |
+| DPK 部署 | 读取 `.dpk`/解包配置，生成 bundle、registry 和 Deploy wire | 不包含官方 DPK；需要用户自行提供合法模型包 |
+| 多任务 | 多任务同时驻留、独立释放、批量创建、资源账本 | 单板、单芯片；SPK 保序执行 |
+| TickDomain | 同入口、同 tick、同相位成员的 epoch barrier；每个物理 epoch 只生成一个 marker | 属于锁步逻辑时间域，不是独立物理时钟 |
+| Cluster RPC | `task_create`、`task_input_spike`、`task_output_spike`、`task_release`、tick 设置、registry 管理 | 动态批量事务仍有受限路径 |
+| Node 主路径 | Node Type 0–9、Deploy/SPK/Read/Destroy、四路 DMA、动态输入 flit | 多端口 SPK 并行会破坏全局时间语义，当前强制串行 |
+| 部署优化 | 不相交端口的 Deploy batch、流式部署、内容寻址预解析缓存 | 缓存默认关闭，冷流式路径主要控制峰值内存 |
+| 恢复与诊断 | task WAL、部署摘要、Node 状态查询、wire diff、JSONL trace | 尚不支持无损接管正在运行的任务 |
+| Tensor/统计 | Type 12/13 单板终端路径与 Type 15/16 wire 离线实现 | 真实 Tensor App HIL 和自动 manage 上报未完成 |
+| 测试 | Rust 单元测试、Mock DMA、故障注入、Python HIL runner | 公共仓库不包含硬件日志、官方抓包和实验 DPK |
+
+更详细的模块说明见：
+
+- [`darwin-cluster-rs/README.md`](darwin-cluster-rs/README.md)
+- [`darwin-node-rs/README.md`](darwin-node-rs/README.md)
+- [`darwin-cluster-rs/docs/DYNAMIC_PLACEMENT.md`](darwin-cluster-rs/docs/DYNAMIC_PLACEMENT.md)
+- [`darwin-cluster-rs/docs/MULTITASK_PARALLELISM.md`](darwin-cluster-rs/docs/MULTITASK_PARALLELISM.md)
+- [`darwin-node-rs/docs/PROTOCOL.md`](darwin-node-rs/docs/PROTOCOL.md)
+
+## 离线构建和验证
+
+要求：
+
+- Rust stable 与 Cargo；
+- Python 3（仅 Python runner 需要）；
+- `unzip`（读取 DPK archive 时需要）；
+- 运行 ZMQ 路径时，系统需要可加载的 `libzmq`。
+
+```bash
+git clone https://github.com/getm0ss1moving/darwin-virt-incomplete.git
+cd darwin-virt-incomplete
+
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+```
+
+先使用 Mock Node 验证协议和生命周期，不连接硬件：
+
+```bash
+cargo run -p darwin-node-rs --features zmq -- serve-mock \
+  tcp://127.0.0.1:19217 \
+  tcp://127.0.0.1:19218 \
+  tcp://127.0.0.1:19219
+```
+
+另一个终端可运行基础 Mock 演示：
+
+```bash
+cargo run -p darwin-node-rs -- mock-demo
+```
+
+## 准备模型 registry
+
+仓库不分发官方 SDK、模型 DPK 或硬件抓包。准备自己的 `install-manifest.json` 后执行：
+
+```bash
+cargo run -p darwin-cluster-rs --release --locked -- \
+  registry-install install-manifest.json installed-registry
+
+cargo run -p darwin-cluster-rs --release --locked -- \
+  bundle-verify installed-registry/bundles/<bundle-name>
+```
+
+安装清单字段和 placement 规则见
+[`REGISTRY_INSTALL.md`](darwin-cluster-rs/docs/REGISTRY_INSTALL.md)。生成过程在隐藏 staging
+目录完成，全部 bundle 验证成功后再原子发布。
+
+## 受控硬件部署
+
+### 1. 构建 Node ARM 二进制
+
+`darwin-node-rs/scripts/build-arm.sh` 预期在 `darwin-node-rs/.toolchain/` 下存在本地
+ARMv7 Rust 工具链与 sysroot；工具链本身不在仓库中。准备完成后：
+
+```bash
+cd darwin-node-rs
+scripts/build-arm.sh --locked
+```
+
+或者使用等价的 ARMv7 GNU hard-float 交叉工具链构建：
+
+```bash
+cargo build --manifest-path darwin-node-rs/Cargo.toml \
+  --release --locked \
+  --target armv7-unknown-linux-gnueabihf \
+  --features linux-dma,zmq
+```
+
+将生成的 `darwin-node-lab` 复制到 Node ARM 的版本化目录或 `/tmp`。不要覆盖官方二进制。
+
+### 2. 启动 Rust Node
+
+Rust Node 必须独占 DMA。先由环境自己的服务管理方式停止官方 Node，并确认没有进程持有
+RX/TX/AXI 设备，再显式设置独占确认：
+
+```bash
+export DARWIN_NODE_RS_EXCLUSIVE=I_HAVE_STOPPED_DARWINOS_NODE
+
+./darwin-node-lab serve \
+  tcp://0.0.0.0:9217 \
+  tcp://0.0.0.0:9218 \
+  tcp://0.0.0.0:9219
+```
+
+Node 会获取 `/run/lock/darwin-node-rs.lock`，并扫描官方 Node 及 DMA fd owner；发现冲突时
+拒绝启动。部署缓存默认关闭，需要时可设置有界容量：
+
+```bash
+export DARWIN_NODE_RS_DEPLOY_CACHE_BYTES=33554432
+```
+
+### 3. 启动 Host Cluster
+
+在 Host 上启动 managed registry 服务：
+
+```bash
+./target/release/darwin-cluster-lab rpc-serve-registry-managed \
+  tcp://127.0.0.1:18089 \
+  /absolute/path/installed-registry/registry.json \
+  /var/lib/darwin-cluster/task-journal.json \
+  tcp://<node-ip>:9217 \
+  tcp://0.0.0.0:49327 \
+  tcp://0.0.0.0:49328 \
+  refuse
+```
+
+`refuse` 表示发现脏 WAL 或驻留身份不一致时拒绝接管。只有独占板卡且明确准备执行整板恢复
+时才应选择 `reset`；该路径可能触发破坏性硬件复位，不属于普通启动流程。
+
+随后将 RuntimeOS 的 Cluster RPC endpoint 指向 `tcp://127.0.0.1:18089`，模型路径必须与
+registry 中的 `model_path` 完全一致。
+
+### 4. 停止和恢复
+
+1. 先释放本次应用创建的全部 task；
+2. 停止 Rust Cluster，再停止 Rust Node；
+3. 检查 Rust Node 已释放 lock 和全部 DMA fd；
+4. 按原环境的服务管理方式恢复官方 Node；
+5. 验证 Cluster 资源表回到 `1 node / 0 task / 0 core`。
+
+仓库不会自动执行 Type 9、驱动重载、主机重启或断电。
+
+## 尚未实现
+
+- 任意虚拟核到物理核映射及自动中继路由；
+- 每个任务独立的物理时钟；
+- 核区域可靠暂停、完整上下文保存/恢复；
+- 运行时迁移、抢占和核心超分配；
+- 多芯片/多板统一调度；
+- 无损接管正在运行的官方 Node 任务；
+- 生产级守护、自动升级和完整遥测管理面。
+
+当前 TickDomain 是“多个逻辑成员共享一个物理 epoch”的锁步模型。DMA 端口是数据入口，
+不是独立时钟域；不能通过同时向多个端口发送 tick marker 获得可靠时间并行。
+
+## 发布内容边界
+
+本仓库只包含 Rust 实现、自有测试和说明文档。以下内容被有意排除：
+
+- 官方 Darwin SDK、Cluster/Node 二进制及其源代码；
+- 模型 DPK、硬件配置包和历史抓包；
+- 原始真板日志、未脱敏内部实验报告和部署凭据；仓库仅保留两份净化后的测试摘要；
+- 本地 ARM sysroot、驱动模块及工具链镜像；
+- `darwin-recovered-3.13` 的逆向材料。
+
+代码按 `MIT OR Apache-2.0` 双许可证发布，任选其一使用。

@@ -1,0 +1,52 @@
+{
+  "date": "2026-07-29",
+  "model": {
+    "dpk": "microbench_fanout_f32_local_tick1ms_drain2_statecheck.dpk",
+    "compute_cores": 97,
+    "deploy_message_bytes": [5211520, 2529632],
+    "run_ticks": 10,
+    "pipeline_drain_ticks": 2
+  },
+  "official_node_baseline": {
+    "samples": 8,
+    "samples_valid": 8,
+    "small_input_samples": 4,
+    "small_input_spikes": 8,
+    "small_sink_voltage_sum": 256,
+    "storm_input_samples": 4,
+    "storm_input_spikes": 8192,
+    "storm_sink_voltage_sum": 262144,
+    "output_spikes_per_sample": 1
+  },
+  "rust_node_with_cluster": {
+    "samples": 8,
+    "samples_valid": 8,
+    "small_sink_voltage_sum": 256,
+    "storm_sink_voltage_sum": 262144,
+    "spike_reply_payloads_equal_to_official": 8,
+    "tasks_after_uninstall": 0
+  },
+  "host_direct_without_cluster": {
+    "cluster_confirmed_stopped": true,
+    "commands": 38,
+    "requests_exact": 38,
+    "spike_replies_exact": 8,
+    "read_replies_same_shape": 8,
+    "read_replies_exact": 0,
+    "read_order_note": "Official repeated READ replies are also byte-order nondeterministic",
+    "destroy_completed": true
+  },
+  "type9_reply": {
+    "initial_full_replay_difference": "Rust returned cmd_type 8; official echoes cmd_type 9",
+    "fixed": true,
+    "isolated_hardware_retest_exact": true,
+    "official_sha256": "b8995c73817c212bb94894e92b95924fa49713ed0338e18c4fc164f6e8a9ae38",
+    "rust_sha256": "b8995c73817c212bb94894e92b95924fa49713ed0338e18c4fc164f6e8a9ae38"
+  },
+  "restoration": {
+    "official_config_sha256": "3a7689c06165be133ce55c92de2622ad57cc859a159ea837fbe4302f07244679",
+    "cluster_nodes": 1,
+    "cluster_tasks": 0,
+    "official_node_received_type9_reset": true
+  }
+}

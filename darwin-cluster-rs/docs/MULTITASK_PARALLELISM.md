@@ -1,0 +1,330 @@
+# 单板多任务并行部署与执行
+
+## 结论
+
+多任务优化必须区分四层：Host RPC、Cluster 到 Node 的消息传输、Node 到 DMA 的物理
+round，以及 Darwin 的全局时间推进。2026-08-03/04 的双 97-core 真板实验得到以下结论：
+
+| 路径 | 正确性 | 真板结果 | 当前策略 |
+|---|---|---|---|
+| 跨任务 Deploy 先发后收 | 正确 | 最新无记录基线 `2176.25 -> 1965.99 ms`，`1.107x` | 保留；公开 `task_create_many` 已形成 wave |
+| Deploy 双端口 DMA round | 正确 | 纯 DMA `434.16 -> 231.53 ms`，约 `1.88x` | 保留为显式实验能力 |
+| 私有显式 Deploy batch | 正确 | `2176.25 -> 1996.34 ms`，`1.090x` | 默认关闭；慢于普通 send-all |
+| `task_create_many` 跨任务 wave | 离线事务/故障矩阵通过 | 2..8 个静态/versioned task；私有 Node wave 已真板覆盖 | 公开 Rust RPC 可用，dynamic recipe 暂不支持 |
+| 有界流式冷部署 | 正确 | 最大消息 `10.42 -> 2.10 MB`；`2832.52 -> 3269.24 ms` | 作为缓存 miss 的有界 fallback；尚未形成 overlap |
+| Node 预解析热缓存 | 正确 | `2832.52 -> 330.09 ms`，`8.581x`；Host 仅 272 B | exact placement/body 重复部署时启用 |
+| Deploy 超时自动聚合 | 正确但端到端无额外收益 | `500 ms` 窗口下 `2005.09 ms`，慢于只做先发后收 | 默认关闭 |
+| 多端口 SPK 同时推进 | **不正确** | 输出 tick 丢失/偏移，结果随端口竞争变化 | 强制串行硬件执行 |
+| 双端口 READ | bit-exact | 串行合计 `6.83 ms`，并行 `7.50 ms` | 已撤回 |
+| 推理请求微批 | bit-exact | 公平基线 `47.66 ms`，异步提交 `48.44 ms` | 默认关闭，按 workload 显式开启 |
+
+因此，两端默认 `MAX_BATCH=1`，私有显式、流式和缓存路径也默认关闭。冷部署可以使用
+公开 `task_create_many` 形成跨任务 part wave；重复 exact deployment 可显式启用 Node
+预解析缓存。流式协议已经解决有界消息、增量校验和恢复，但当前逐 chunk ACK，尚未得到
+冷路径加速。SPK 在现有协议下不允许真并行。
+
+## 已实现的数据路径
+
+```text
+RuntimeOS tasks
+  -> Cluster inference queue / Deploy command list
+  -> NodeTransport::transact_many
+       send all requests
+       receive and match replies by request ID
+       optional RustDeployBatch envelope
+         only same-board Deploy containing at least two task IDs
+       optional RustCachedDeploy reference
+         hit -> one prepared multi-port DMA round
+         miss -> bounded stream / explicit batch / normal send-all
+       optional RustDeployStream
+         Begin -> ordered Data chunks -> Commit or Abort
+  -> Rust Node optional ZMQ microbatch
+  -> batch planner
+       disjoint Deploy ports -> one atomic multi-port DMA round
+       SPK                  -> ordered hardware execution
+       other/conflict       -> ordered fallback
+  -> one NodeReply per original request
+```
+
+Cluster 的 `transact_many` 不改变官方 `DrwMessage`，只消除每条消息之间的发送-等待屏障。
+Node 仍由一个 `NodeRuntime` 管理全局同步寄存器、时间奇偶和恢复 fence。
+
+绑定 `tick_domain_lockstep` 的 joint model 走独立 member RPC：
+`tick_domain_input_spike` 必须由所有 active member 对同一 epoch 显式提交（空数组是有效提交），
+最后一个提交者才触发一次 physical SPK；`tick_domain_output_spike` 按 manifest output ownership
+拆分。deadline、未知输出和传输失败会 poison whole domain，`tick_domain_reset` 才能恢复。
+旧 `task_input_spike/task_output_spike/core_reset/task_release` 对 domain task 是封闭旁路；
+member release 只缩小 WAL active-member 集，最后一个 member 才 Destroy physical owner。
+
+`RustDeployBatch` 是例外：它是 Rust-to-Rust 私有命令 `0x80000002`。body 以 v1 header
+和 `u64 length + nested DrwMessage` 编码 2..8 个 child；成功回复把每个官方 NodeReply
+按相同方式装回 envelope。Cluster 必须显式开启，官方 Node 不认识该命令。
+
+另两个 Rust 私有命令为 `RustDeployStream (0x80000003)` 和
+`RustCachedDeploy (0x80000004)`。三条私有路径只对同 board、2..8 条、至少两个 task ID
+的 Deploy wave 生效；官方 Node 不支持，Cluster 默认仍发送官方 Type 3。
+
+## 并行部署
+
+Node 的 `ParallelDeploy` planner 只接受 DMA port 两两不相交的请求。一个 round 失败时，
+所有候选 task 均不提交，并进入 recovery fence；Type 9 reset 前不继续执行。输出按 DMA
+port 所有权拆回原 request。
+
+真板模型为两个相同的 97-core fanout SNN：
+
+| Task | Placement | DMA | Deploy part 大小 |
+|---|---|---|---|
+| 1 | `(0,0)..(12,8)` | 2 | `5,211,520 + 2,529,632 B` |
+| 2 | `(0,14)..(12,22)` | 3 | `5,211,520 + 2,529,632 B` |
+
+把相同序号的 part 组成两个 wave 后，纯 DMA 统计为：
+
+| Wave | 两次串行 round | 双端口 round | DMA speedup |
+|---|---:|---:|---:|
+| part 0 | `2 x 146.24 ms` | `155.24 ms` | `1.88x` |
+| part 1 | `2 x 70.84 ms` | `76.28 ms` | `1.86x` |
+| 合计 | `434.16 ms` | `231.53 ms` | `1.88x` |
+
+但 5.2 MB 消息必须完整到达 Node 后才能参与 planner。`100 ms` 窗口只能捕获 part 1；
+`500 ms` 才能稳定捕获两个 wave。等待第二条完整消息会失去“接收 task 2 时先部署
+task 1”的流水重叠，所以端到端结果是：
+
+- 严格逐请求发送/等待：`2253.13 ms`。
+- 两个 task 的 part 成对先发后收，Node 串行 DMA：`1949.73 ms`。
+- 两个 task 的 part 成对发送，Node 双 DMA：`2005.09 ms`。
+
+2026-08-04 又实现并真板验证了不依赖等待窗口的显式 `RustDeployBatch`。测试关闭了 Node
+wire recording，使用 1 次预热和 5 次正式样本：
+
+| 路径 | mean | median | min..max | 相对严格串行 |
+|---|---:|---:|---:|---:|
+| 严格逐请求发送/等待 | `2176.25 ms` | `2177.82 ms` | `2165.11..2182.76 ms` | `1.000x` |
+| 普通成对 send-all、Node 串行 DMA | `1965.99 ms` | `2006.67 ms` | `1813.30..2100.75 ms` | `1.107x` |
+| 显式 envelope、Node 双 DMA | `1996.34 ms` | `1999.41 ms` | `1984.34..1999.58 ms` | `1.090x` |
+
+显式 batch 的方差更小，但均值比普通 send-all 慢 `30.35 ms`。原因不是双 DMA 失效，而是
+执行起点不同：普通路径收到 task 1 的完整 5.2 MB child 后即可启动 DMA，libzmq I/O
+线程同时继续接收 task 2；显式路径必须先收到包含两个 child 的 10.4 MB envelope，才能
+校验并启动双 DMA。它节省约 202.6 ms 的纯 DMA 串行时间，却牺牲了网络/DMA 重叠并增加
+一次大 envelope 的编码、接收和解析成本。15.48 MB 总 Deploy 数据在当前 Host->Node
+路径上占据约 1.7 s，端到端不可能直接获得纯 DMA 的 `1.88x`。
+
+### 公开 `task_create_many`
+
+Rust RPC 现支持一次提交 2..8 个 task。当前只接受 static/versioned registry，所有
+global map、固定 placement、core allocation 和 deployment identity 都必须先准备成功。
+managed 服务用一次 `begin_deploy_many` 把全部 `deploying` 记录 fsync 到 WAL，然后 worker
+按 Deploy part 序号形成跨任务 wave；全部成功后才以 `mark_active_many` 提交。准备阶段失败
+释放全部 allocation；已有驻留 task 时发生不确定 Deploy 失败会冻结整板，避免错误回收
+可能已写入 Darwin 的 core。
+
+RPC body 仍为空，参数示例：
+
+```json
+{
+  "api_name": "task_create_many",
+  "args": {
+    "tasks": [
+      {"model_path": "/models/a", "offset": [0, 4, 1], "tick_len": 1,
+       "global_neuron_id_map": {"4097": 1025}},
+      {"model_path": "/models/b", "offset": [0, 4, 14], "tick_len": 1,
+       "global_neuron_id_map": {"8193": 2049}}
+    ]
+  }
+}
+```
+
+成功返回 `task_ids` 数组。dynamic recipe 还需要把多模型 build/lease/placement 也纳入同一
+准备事务，因此当前明确拒绝，而不是退化为多个非原子 `task_create`。
+
+### 有界流式冷部署
+
+Cluster 先发送 Begin metadata，再按四-flit写包边界发送有序 Data，最后 Commit。Node
+在每个 Data 成功 DMA 后才推进 offset 和增量 deployment digest；全部 child 完整后才提交
+软件 task state。任一部分 DMA 后 Abort 都进入 recovery fence，因为已经写入芯片的配置
+不能撤销。
+
+1 MiB/task 的双任务 HIL 把单条 Host message 上限从 `10,423,096 B` 降到
+`2,097,256 B`，但总字节基本不变，且当前每个 Data 都等待 ACK：5 次平均
+`3269.24 ms`，比同一缓存配置下的完整显式 batch `2832.52 ms` 慢 15.4%。因此它当前是
+有界内存/恢复协议，不是性能结论；下一步需要有界滑动窗口，让 libzmq 接收下一块与当前
+DMA 真正重叠。
+
+### Node 预解析热缓存
+
+冷 Deploy 成功后，Node v2 按与 task/board/port/sync 无关的 template key 缓存三阶段
+unit/flit，并让多个绑定共享 `Arc<[u32]>`。热请求发送 key、request IDs、board、DMA ports
+与 sync targets；Node 由这些字段流式计算与完整 Type 3 body 相同的 deployment digest。
+legacy v1 的 task/board/raw-body key 与已验证 digest transition 仍被兼容。任一 miss 均在
+DMA 前返回 code 3，Cluster 才执行冷 fallback；协议错误或 DMA 错误不会被误判成 miss。
+
+以下 HIL 数据来自 legacy v1。更旧的 raw-body 实现虽然 Host 只发 272 B，Node ARM 仍会复制原始 body、重建 Type 3、解析约 390 万
+flit 并重复做两个 SHA-256，单样本为 `2110.84 ms`。预解析后 5 次结果为：
+
+| 路径 | Host bytes | 最大消息 | mean | min..max |
+|---|---:|---:|---:|---:|
+| 完整显式 batch | 15,482,416 | 10,423,096 | `2832.52 ms` | `2821.81..2839.17 ms` |
+| 有界流式 | 15,483,408 | 2,097,256 | `3269.24 ms` | `3261.44..3277.98 ms` |
+| 预解析缓存 | 272 | 136 | `330.09 ms` | `325.73..333.98 ms` |
+
+缓存路径相对同配置冷部署为 `8.581x`，Host 字节减少 `56,920.65x`；它仍执行两波完整
+Node->Darwin 双 DMA。该冷基线启用了 32 MiB cache admission，包含第一次构造预解析模板
+的成本；不启用缓存时应使用前述约 `1996 ms` 显式 batch 基线评估一次性冷启动。
+
+首次显式 batch HIL 为保留完整 wire 启用了 Node record dir，约 87 MB 新记录把原本已用
+416 MB 的 502 MB tmpfs 写满并终止 Node。删除本次记录、关闭 recording 后重跑成功。
+MB 级 Deploy 性能测试必须关闭全量 capture，或使用有配额的环形/摘要记录。
+
+## 并行执行
+
+Cluster worker 可以收集多个 `task_input_spike`，批量编码后先发送全部 SPK，再按 request
+ID 收回复；READ 也可以先发后收。应用必须先提交多个输入，再等待各自输出：
+
+```python
+spk_a = runtime_a.task_input_spike(task_a, input_a)
+spk_b = runtime_b.task_input_spike(task_b, input_b)
+
+output_a = runtime_a.task_output_spike(task_a, spk_a)
+output_b = runtime_b.task_output_spike(task_b, spk_b)
+```
+
+这只是 transport pipeline。Node 收到 SPK batch 后明确记录以下回退原因并逐任务执行：
+
+```text
+multi-port SPK is serialized: independent DMA tick markers do not preserve
+one global hardware time step
+```
+
+### 为什么 SPK 不能直接并行
+
+每个 SPK DMA stream 都含 `DMA_SWITCH_TIME_STEP`。真板表明它不是“每端口独立的同一个
+tick 副本”，而会参与芯片全局时间推进：
+
+- 整段 8-tick 双流并行：task 1 从 tick `1..7` 变为 `0..7`，task 2 从 `1..7`
+  变为 `0..6`。
+- 每 tick 各做一次双端口 lockstep：额外 spike 转移到另一 task，结果随竞争变化；SPK
+  命令还从约两次 `9.8 ms` 变成 `73.48 ms`。
+
+因此，即使 tick 数、tick length、time parity 和端口都相同，也不足以证明时间语义安全。
+要实现真正并行 SPK，协议或硬件至少需要“唯一全局 tick owner + 其他端口只传事件”，
+或一个明确的多入口 barrier/tick 广播原语。
+
+### READ 负实验
+
+双端口 READ 不改变时间状态，输出也保持 bit-exact，但两个通道共享下游带宽：
+
+- 12 个单端口样本：每个 `4096 -> 8192 flits`，平均 `3.42 ms`；一对约 `6.83 ms`。
+- 6 个双端口样本：`8192 -> 16384 flits`，平均 `7.50 ms`。
+
+并行 READ 比串行合计慢约 9.8%，所以实现已撤回，不进入最终路径。
+
+## 配置
+
+默认关闭自动聚合：
+
+```bash
+export DARWIN_NODE_RS_MAX_PARALLEL_BATCH=1
+export DARWIN_CLUSTER_RS_MAX_INFERENCE_BATCH=1
+```
+
+显式 Deploy envelope 同样默认关闭。只连接 Rust Node 且需要复现实验时开启：
+
+```bash
+export DARWIN_CLUSTER_RS_EXPLICIT_DEPLOY_BATCH=1
+```
+
+它当前是确定性的双 DMA 实验接口，不应作为“比 send-all 更快”的生产开关。
+
+重复部署相同 flit template 时，可启用 32 MiB Node LRU 和 Cluster v2 binding 引用；
+task、board、DMA port 和 sync endpoint 可以变化。建议同时配置
+有界冷 fallback；优先级固定为 cache hit -> stream miss fallback -> explicit batch ->
+普通 Type 3：
+
+```bash
+# Node ARM
+export DARWIN_NODE_RS_DEPLOY_CACHE_BYTES=33554432
+
+# Host Cluster
+export DARWIN_CLUSTER_RS_DEPLOY_CACHE_REFERENCES=1
+export DARWIN_CLUSTER_RS_DEPLOY_STREAM_CHUNK_BYTES=1048576
+```
+
+`NodeReset` 保留该进程内缓存，Node 重启清空。cache capacity 为 0、key miss 或 LRU
+淘汰都会走冷 fallback；只有 `FileNotFound` 是可回退 miss，其他错误直接上报。
+
+研究实验可以显式打开，并同时记录等待窗口：
+
+```bash
+export DARWIN_NODE_RS_MAX_PARALLEL_BATCH=4
+export DARWIN_NODE_RS_PARALLEL_BATCH_WAIT_US=200
+export DARWIN_CLUSTER_RS_MAX_INFERENCE_BATCH=4
+export DARWIN_CLUSTER_RS_INFERENCE_BATCH_WAIT_US=200
+export DARWIN_CLUSTER_RS_ALLOW_UNVERIFIED_PARALLEL_SPK=I_ACCEPT_UNVERIFIED_GLOBAL_TICK_SEMANTICS
+```
+
+`MAX_INFERENCE_BATCH>1` 现在采用双钥匙门。缺少精确 acknowledgement 时强制
+回落到 1；这是因为 H1 尚无有效硬件输出，且替换 Node 的 DMA owner handoff 在干净
+引用计数下仍无法通过 51-flit init。生产拓扑固定为官方 Node 常驻唯一 DMA owner，
+只允许 Cluster 侧全序 SPK。
+
+对 MB 级 Deploy，`200 us` 不足以形成 batch；不应通过设置数百毫秒窗口作为生产方案。
+性能报告必须包含 `MAX_BATCH`、等待窗口、batch 命中率和公平的 `MAX_BATCH=1` 基线。
+
+## 可观测性与复现
+
+启用 `DARWIN_TRACE_JSONL` 后重点查看：
+
+- Cluster `inference_batch`：请求数和 transport pipeline。
+- Node `service_batch`：微批大小和 planner mode。
+- Node `command_batch`：`ParallelDeploy` 或带原因的 `Sequential`。
+- Node `dma_round`：phase、flit 数和 round 耗时。
+- DMA `transact/tx/rx`：每个物理端口的 TX/RX 耗时。
+
+HIL 入口：
+
+```bash
+python tests/hil_parallel_multitask.py ...
+python tests/hil_parallel_deploy.py ...
+python tests/hil_stream_cache_deploy.py ...
+```
+
+机器可读结果、artifact hash 和失败实验见
+[`evidence/20260803-multitask-parallelism-hil.json`](evidence/20260803-multitask-parallelism-hil.json)
+与
+[`evidence/20260804-explicit-deploy-batch-hil.json`](evidence/20260804-explicit-deploy-batch-hil.json)、
+[`evidence/20260804-stream-cache-deploy-hil.json`](evidence/20260804-stream-cache-deploy-hil.json)
+及
+[`evidence/20260804-raw-body-cache-baseline-hil.json`](evidence/20260804-raw-body-cache-baseline-hil.json)。
+
+## 后续优化顺序
+
+1. 为 Data ACK 增加有界滑动窗口，测量 Host->Node 接收与 DMA2/DMA3 的真实 overlap；
+   维持每 task/port queue 上限和失败后明确 recovery。
+2. 把 `task_create_many` 扩展到 dynamic recipe，并把多模型 build、lease、placement 和 WAL
+   准备纳入同一事务。
+3. 评估缓存持久化或 Cluster 主动预热；在此之前缓存仍是 Node 进程级性能提示，不能作为
+   正确性唯一来源。
+4. 为 SPK 定义单一 tick source/event-only secondary ingress，并以 bit-exact HIL 为门禁。
+5. 在真实并发事件流上测试队列、公平性和 tail latency；不要用人为等待放大吞吐收益。
+
+## 官方 Cluster 的 Deploy READY 边界（2026-08-14）
+
+Rust `task_create_many` 的离线/自有 Cluster 原子批处理能力不能外推到官方
+`DarwinOS-Cluster`。真板上连续 `TaskCreate` 两个 2-core task 时，资源表会先显示
+`2 task / 4 cores`，但两条 Deploy 在约 54 ms 内同时发往同一个官方 Node 后均未完成；
+后续 `TaskSetTickLen` 停在 `Wait for task deploy to end`，app-scoped release/uninstall 也被
+同一 app worker 阻塞。
+
+因此连接官方 Cluster 的 runner 必须执行：
+
+```text
+TaskCreate(task N)
+-> 等资源登记
+-> quiet period
+-> TaskSetTickLen(task N) 作为 READY fence
+-> READY 后才允许 TaskCreate(task N+1)
+```
+
+资源登记不是 READY。批量 resident 的正确优化方向是为官方 API 增加显式 Deploy ACK/状态，
+在此之前禁止并发发起同 Node Deploy；并行化应从 READY 后的安全操作与 Rust 自有 Cluster
+capability 分开签发。

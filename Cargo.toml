@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "darwin-node-rs",
+    "darwin-cluster-rs",
+]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,5 @@
+/target/
+/bundles/
+__pycache__/
+*.pyc
+*.swp

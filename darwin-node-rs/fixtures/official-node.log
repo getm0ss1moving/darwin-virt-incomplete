@@ -1,0 +1,9 @@
+[debug][1784543035303][zmq_msg.cpp:218][3005215632][-1][-1][-1][]:Received command [ID: 68020000000000][Task: 1a][Type: 3][Size: 5211520B]
+[debug][1784543035370][dmaio.cpp:362][2875151248][-1][-1][-1][]:[DMAIO-2] I/O wait: true, totally input 5209352 bytes
+[debug][1784543035490][dmaio.cpp:394][2875151248][-1][-1][-1][]:[DMAIO-2] write done, totally sent data: 5209352 bytes
+[debug][1784543035490][dmaio.cpp:325][2891936656][-1][-1][-1][]:[DMAIO-2] read done, totally received effective data: 0 bytes
+[debug][1784543035581][zmq_msg.cpp:218][3005215632][-1][-1][-1][]:Received command [ID: 68000000000000][Task: 1a][Type: 5][Size: 60B]
+[debug][1784543035600][zmq_msg.cpp:218][3005215632][-1][-1][-1][]:Received command [ID: 68000000000b86][Task: 1a][Type: 0][Size: 65876B]
+[debug][1784543035604][dmaio.cpp:362][2875151248][-1][-1][-1][]:[DMAIO-2] I/O wait: true, totally input 65600 bytes
+[debug][1784543035612][dmaio.cpp:394][2875151248][-1][-1][-1][]:[DMAIO-2] write done, totally sent data: 65600 bytes
+[debug][1784543035617][dmaio.cpp:325][2891936656][-1][-1][-1][]:[DMAIO-2] read done, totally received effective data: 56 bytes
