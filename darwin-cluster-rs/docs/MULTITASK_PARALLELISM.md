@@ -285,6 +285,17 @@ correctness 门通过，但不能签发吞吐提升。结果符合当前全局 t
 要在公平变量控制下签 2x，需要新的真板 HIL：固定相同窗口大小、相同输入、相同 reset 边界，
 比较“A 后 B”和“A/B 同批提交”，且两个 task 保持独立物理任务身份。
 
+运行该 HIL 前必须显式开启 Cluster/Node 批处理：
+
+```bash
+export DARWIN_NODE_RS_MAX_PARALLEL_BATCH=2
+export DARWIN_NODE_RS_PARALLEL_BATCH_WAIT_US=1000
+export DARWIN_CLUSTER_RS_MAX_INFERENCE_BATCH=2
+export DARWIN_CLUSTER_RS_ALLOW_UNVERIFIED_PARALLEL_SPK=I_ACCEPT_UNVERIFIED_GLOBAL_TICK_SEMANTICS
+```
+
+这些开关只影响实验窗口；不设置时生产默认仍为 `MAX_BATCH=1`。
+
 
 
 ### 2x 实现：成员感知的原子 bulk 窗口
