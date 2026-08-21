@@ -1,0 +1,162 @@
+{
+  "aggregate": {
+    "bulk_total_ms": 62.657105,
+    "largest_window_speedup": 7.7813133643713215,
+    "passed": true,
+    "serial_total_ms": 372.578904,
+    "speedup": 5.946315330081082,
+    "threshold": 2.0
+  },
+  "app_id": 2,
+  "app_info": [
+    "http://127.0.0.1:55120",
+    "",
+    0
+  ],
+  "baseline": {
+    "node_count": 1,
+    "task_ids": [],
+    "used_cores": 0
+  },
+  "bit_exact": true,
+  "bulk_latency": {
+    "max_ms": 27.122892,
+    "mean_ms": 20.885701666666666,
+    "min_ms": 16.304292,
+    "p50_ms": 19.229921,
+    "p95_ms": 26.3335949
+  },
+  "cleanup": [
+    {
+      "member_id": "fanout-a",
+      "operation": "tick_domain_release_member",
+      "outcome": {
+        "destroyed": false,
+        "remaining_member_ids": [
+          "fanout-b"
+        ],
+        "status": 0
+      },
+      "task_id": 1
+    },
+    {
+      "member_id": "fanout-b",
+      "operation": "tick_domain_release_member",
+      "outcome": {
+        "destroyed": true,
+        "remaining_member_ids": [],
+        "status": 0
+      },
+      "task_id": 1
+    },
+    {
+      "app_id": 2,
+      "operation": "uninstall_app",
+      "result": {
+        "msg": "uninstall dpk successfully!",
+        "status": 0
+      }
+    }
+  ],
+  "different_member_inputs": true,
+  "dpk": "/tmp/darwin-virt-2x-hil/tickdomain-cluster-fanout-twin-v1.dpk",
+  "dpk_sha256": "a8f0ef3117fb2f06f3efcd03b6006a510dd5bd7f53e23d9c9193efa9de0cff19",
+  "final_resource": {
+    "node_count": 1,
+    "task_ids": [],
+    "used_cores": 0
+  },
+  "finished_at": "2026-08-21T12:36:32.452889+00:00",
+  "hardware_window": {
+    "estimated_write_operations": 41,
+    "last_operation": "app_scoped_cleanup",
+    "max_write_operations": 64,
+    "requires_clean_start_and_finish": true,
+    "writes": 41
+  },
+  "mode": "performance_gate",
+  "model_path": "config/tickdomain-fanout-twin",
+  "resident": {
+    "node_count": 1,
+    "task_ids": [
+      1
+    ],
+    "used_cores": 194
+  },
+  "results": [
+    {
+      "bit_exact": true,
+      "bulk_member_epochs_per_s": 490.6683467150858,
+      "bulk_ms": 16.304292,
+      "bulk_spk_count": 1,
+      "input_digests": {
+        "fanout-a": "730a3ebbfe0f41abaa43a3ac3699f393afde2564ef0f4ef2a2a23fd2c7e2f7c0",
+        "fanout-b": "dafe928d675924563abd493842877af5e7e79345bb36b176c60c515ad203ddf3"
+      },
+      "output_digests": {
+        "fanout-a": "66313fcbaeeab23363edec8b2703efc3e2cefd0eb551b0cf0c6893358d951516",
+        "fanout-b": "c79fe0af38b7f02ad3b61ca87637b3174ea62a1edf5200f58e18401dacb7c801"
+      },
+      "serial_member_epochs_per_s": 142.99584371855545,
+      "serial_ms": 55.945682,
+      "serial_spk_count": 4,
+      "speedup": 3.431346911598492,
+      "window": 4
+    },
+    {
+      "bit_exact": true,
+      "bulk_member_epochs_per_s": 832.0366994747404,
+      "bulk_ms": 19.229921,
+      "bulk_spk_count": 1,
+      "input_digests": {
+        "fanout-a": "3edb2d509521b4e3fe1f0385f4f7732b981e796b3b96705b739fff3fe25e3430",
+        "fanout-b": "0ced28c02af1ea5c22fc5d62c4b3b7e86bb5864bee14ffcd315e6315ba2e2686"
+      },
+      "output_digests": {
+        "fanout-a": "7656262a92e8568e71c2eb53c54adc8cda6d4297bb0698c1a6afe7519c03c1b3",
+        "fanout-b": "bbea0d73478e6aaa0ace92644ed491d5ac451cfeca66c8150a0d34f60c390c6e"
+      },
+      "serial_member_epochs_per_s": 151.54170001373345,
+      "serial_ms": 105.5815,
+      "serial_spk_count": 8,
+      "speedup": 5.4904801740995195,
+      "window": 8
+    },
+    {
+      "bit_exact": true,
+      "bulk_member_epochs_per_s": 1179.8151907989752,
+      "bulk_ms": 27.122892,
+      "bulk_spk_count": 1,
+      "input_digests": {
+        "fanout-a": "a081f40791b74c4c5e79a071bd86e4a6b5f8c2a3afcb8044cc14a85d2e3b9e6c",
+        "fanout-b": "2dbaeea76c03710778e60138daa5209e2c325bf4f8834c2166d2d8451cbf23a1"
+      },
+      "output_digests": {
+        "fanout-a": "0d34f77cc70ca26d211c76f443ee947b55a552f5a2a356863b9b9f3199f69583",
+        "fanout-b": "29f798602472c17293edd6734d240407d641b8f008eba780cb7bf6d02c57ade1"
+      },
+      "serial_member_epochs_per_s": 151.62160107843138,
+      "serial_ms": 211.051722,
+      "serial_spk_count": 16,
+      "speedup": 7.7813133643713215,
+      "window": 16
+    }
+  ],
+  "schema": "darwin.tickdomain-bulk-2x-hil.v1",
+  "serial_latency": {
+    "max_ms": 211.051722,
+    "mean_ms": 124.19296800000001,
+    "min_ms": 55.945682,
+    "p50_ms": 105.5815,
+    "p95_ms": 200.5046998
+  },
+  "stage": "passed_and_clean",
+  "started_at": "2026-08-21T12:36:19.845940+00:00",
+  "task_id": 1,
+  "threshold": 2.0,
+  "windows": [
+    4,
+    8,
+    16
+  ]
+}

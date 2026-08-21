@@ -1,0 +1,103 @@
+{
+  "schema": "darwin.tickdomain-bulk-2x-gate-status.v1",
+  "date": "2026-08-21",
+  "status": "hardware_gate_passed",
+  "target": {
+    "aggregate_speedup_min": 2.0,
+    "largest_window_speedup_min": 2.0,
+    "windows": [4, 8, 16],
+    "requires_different_member_inputs": true,
+    "requires_member_bit_exact_outputs": true
+  },
+  "implementation": {
+    "rpc": "tick_domain_input_spikes_bulk",
+    "max_epochs_per_window": 64,
+    "runner_sha256": "e61abe052fe286918218bbb55dd4fa1d536131e419d98f6f4b41aa54d321af4d",
+    "cleanup_runner_sha256": "83330e5c57fbf50ee25e576540a193e1e31d0113a6fca6d41901e3fe06fd1d9d",
+    "tcp_relay_sha256": "64a8779a9e8151f486d8123cd19c3b367dea625e462d23a0da0bf4793979785a",
+    "rust_source_sha256": {
+      "app_service.rs": "8f24ef2889080cdc64329ddf7624a673bcb5a2715486612027cfa7141155e4c7",
+      "rpc.rs": "51cdbdba2f61eaac119c55e1ff8c07646d0bdfbf428c15f7125f94b7d7ac5cc0",
+      "task_service.rs": "17563e018fd0c60ff3c74be5d085c8063f165093d0fe42ceef1d76ba206c0f7d",
+      "time_domain.rs": "83d2b7138d8a86d76d6b9711780516f6196ee535016bb5caf0d3ed21a8056b57"
+    },
+    "hil_attempt_cluster_binary_sha256": "756efc7063cdbf5b3e06883e70abe9f2877b24cd6c42c59272ed62632fd85be9",
+    "final_glibc_compatible_cluster_binary_sha256": "1710a0ca8d0191625a303bf65484a04e1856f59235f62be0f1edb67b801e3bf0",
+    "glibc_max_symbol": "GLIBC_2.30"
+  },
+  "offline_verification": {
+    "cargo_workspace": {
+      "passed": 238,
+      "failed": 0,
+      "ignored": 1
+    },
+    "python_compile": "passed",
+    "python_unit_tests": {
+      "passed": 9,
+      "failed": 0
+    },
+    "runner_smoke": "passed",
+    "git_diff_check": "passed"
+  },
+  "prior_lower_layer_hil": {
+    "evidence_sha256": "0cd92c996dcbffc07795ae9fda580f26ce7b5d80c13c20a146f9f4c9efe80c2f",
+    "serial_member_epochs_per_s": 188.34,
+    "bulk_member_epochs_per_s": 770.81,
+    "aggregate_speedup": 4.092683046301826,
+    "window_speedups": {
+      "4": 3.0370744254045525,
+      "8": 5.075305274935655,
+      "16": 6.269783640298674
+    },
+    "qualification": "legacy physical-task bulk path; not the new different-input member RPC gate"
+  },
+  "hil_attempts": [
+    {
+      "attempt": 1,
+      "result": "rejected_before_node_write",
+      "reason": "Left DMA footprint used invalid offset [0,4,1]",
+      "cleanup": "passed_1_node_0_task_0_core"
+    },
+    {
+      "attempt": 2,
+      "offset": [0, 0, 1],
+      "result": "deploy_timeout_preserved_for_reconcile",
+      "reason": "Node reply endpoints 49327/49328 did not match container-published 49227/49228",
+      "performance_samples": 0,
+      "app_process_cleanup": "terminated",
+      "wal": "deploying record preserved until exact-bundle reconcile"
+    },
+    {
+      "attempt": 3,
+      "result": "reconciled_and_clean",
+      "reply_port_fix": "temporary TCP relay 49327->49227 and 49328->49228",
+      "node_status": "tasks empty and recovery_required false",
+      "deploy": "same 194-core bundle became active",
+      "first_cleanup_error": "raw task_release correctly rejected while logical members remained",
+      "corrected_cleanup": "fanout-a then fanout-b release destroyed physical owner",
+      "final_resource": "1 node / 0 task / 0 core"
+    },
+    {
+      "attempt": 4,
+      "result": "hardware_gate_passed_and_clean",
+      "windows": {
+        "4": 3.431346911598492,
+        "8": 5.4904801740995195,
+        "16": 7.7813133643713215
+      },
+      "aggregate_speedup": 5.946315330081082,
+      "bit_exact": true,
+      "different_member_inputs": true,
+      "hardware_writes": 41,
+      "final_resource": "1 node / 0 task / 0 core",
+      "evidence_sha256": "5a8e413f6628db8fdb9ef66a5961913a195202ecdf7dc29433ee62635f0ce8ce"
+    }
+  ],
+  "prohibited_actions_not_run": [
+    "node_reset_type9",
+    "driver_reload",
+    "host_reboot",
+    "power_cycle"
+  ],
+  "release_decision": "2x signed: aggregate 5.946315x and largest-window 7.781313x, bit-exact, clean 1/0/0"
+}

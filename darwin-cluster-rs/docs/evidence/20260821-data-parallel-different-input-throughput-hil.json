@@ -1,0 +1,115 @@
+{
+  "schema": "darwin.data_parallel_throughput_hil.aggregate.v1",
+  "date": "2026-08-21",
+  "status": "passed_correctness_no_throughput_gain",
+  "scope": "single Darwin3 board, isolated Rust Cluster, resident Rust Node",
+  "logical_model_id": "fanout-97core-twin-v1",
+  "replicas": [
+    {"name": "fanout-top-dma2", "cores": 97, "dma_port": 2},
+    {"name": "fanout-bottom-dma3", "cores": 97, "dma_port": 3}
+  ],
+  "resident_cores": 194,
+  "execution": {
+    "cluster_max_inference_batch": 1,
+    "application_clients": 2,
+    "serial_baseline": "replica A input/output followed by replica B input/output",
+    "data_parallel_candidate": "two application threads submit independent input/output requests concurrently",
+    "physical_spk_policy": "ordered; no unverified multi-port tick parallelism",
+    "measurement_scope": "steady-state RuntimeOS input through decoded output; reset and deployment excluded"
+  },
+  "input": {
+    "same_tick_count": true,
+    "same_event_count": true,
+    "ticks_per_replica": [8, 8],
+    "events_per_replica": [16, 16],
+    "replica_a": "[data=0, control=1024] on every tick",
+    "replica_b": "[data=0, control=1024] twice on even ticks and empty odd ticks",
+    "sha256": [
+      "3edb2d509521b4e3fe1f0385f4f7732b981e796b3b96705b739fff3fe25e3430",
+      "53dfaa9233137b0861d1977ad788963b644d4a8900c1f40a12f44fc68c0834be"
+    ]
+  },
+  "output": {
+    "replica_a": {"ticks": 8, "spikes": 7, "nonempty_ticks": 7},
+    "replica_b": {"ticks": 8, "spikes": 4, "nonempty_ticks": 4},
+    "cross_replica_outputs_distinct": true,
+    "all_per_replica_outputs_bit_exact": true
+  },
+  "sampling": {
+    "clean_h2_windows": 4,
+    "warmups_per_window": 1,
+    "samples_per_mode_per_window": 6,
+    "samples_per_mode_total": 24,
+    "estimated_write_operations_per_window": 64,
+    "all_preflight_clean": true,
+    "all_cleanup_clean": true
+  },
+  "serial": {
+    "pair_samples_ms": [
+      56.604284, 56.555333, 52.896614, 54.435305, 53.083332, 54.787836,
+      51.857418, 53.366758, 52.416281, 53.370777, 50.771542, 53.331031,
+      54.396335, 54.459417, 54.97826, 52.750983, 56.695601, 53.293406,
+      52.888701, 59.936663, 55.780582, 56.659341, 54.590937, 54.969136
+    ],
+    "mean_ms": 54.369828041666665,
+    "p50_ms": 54.41582,
+    "p95_ms": 56.69016200000001,
+    "p99_ms": 59.191218740000004,
+    "min_ms": 50.771542,
+    "max_ms": 59.936663,
+    "samples_per_s": 36.78510806521748
+  },
+  "data_parallel": {
+    "pair_samples_ms": [
+      60.394114, 53.088243, 53.570509, 53.756472, 54.891387, 53.399062,
+      52.72041, 53.407315, 51.554852, 56.555674, 55.296456, 54.164466,
+      52.953614, 53.925945, 53.596459, 52.020299, 52.988269, 53.328527,
+      50.511604, 52.818227, 56.967114, 53.05735, 53.120747, 56.370643
+    ],
+    "mean_ms": 53.93573991666667,
+    "p50_ms": 53.4031885,
+    "p95_ms": 56.905398,
+    "p99_ms": 59.605903999999995,
+    "min_ms": 50.511604,
+    "max_ms": 60.394114,
+    "samples_per_s": 37.08116367903911
+  },
+  "comparison": {
+    "speedup_mean": 1.008048246407126,
+    "throughput_change_percent": 0.8048246407126,
+    "paired_latency_improvement_mean_ms": 0.4340881249999988,
+    "paired_latency_improvement_95pct_ci_ms": [-0.6591280322567601, 1.5273042822567577],
+    "window_speedups": [
+      0.9977603054480251,
+      0.9734773310650381,
+      1.024343067093354,
+      1.037106504923552
+    ],
+    "verdict": "correctness passed; confidence interval crosses zero, so no measurable throughput gain"
+  },
+  "negative_control": {
+    "input": "dense neuron 0 versus dense neuron 1",
+    "result": "rejected because both inputs produced the same observable output trace",
+    "cleanup": "0 task / 0 core"
+  },
+  "final_state": {
+    "cluster_stopped": true,
+    "node_recovery_required": false,
+    "node_tasks": [],
+    "node_time_parity": 0,
+    "journal_tasks": []
+  },
+  "artifacts": {
+    "executed_runner_sha256": "5251c34f9969ceecfddf3fac28918104065e6010d2e07789cd460c14578dc62b",
+    "equal_event_fixture_sha256": "3489696c5047d8571c12498030b7589bc5a6527069314e81c07f353c92eb2c15",
+    "registry_sha256": "967f37205baa407cd26fb81cedd909c5f1841d4fd641596ed434568cfe5f6e50",
+    "cluster_sha256": "606da37b9aeaf99267fb49a1ae086c16423d86acf89fb0b053152d58a27bdfee",
+    "node_sha256": "f45310985382b8d27049811dfdb05fce2d98172be9d44df06a9be882eb21b740",
+    "raw_window_sha256": [
+      "86756355a443cc3085e6a9b17d91b56a64d7f99d6f81d05b1166b525ef92c972",
+      "aeed17c87b5ba0f60087c008c2a8862b411d2510771e9116517f423ea64476b4",
+      "a8c668cf4cb778a19047c79a04b4798df972478810b7111907136c7977d3629e",
+      "79bad6b6b072091eb0c570e177eb2e773fd834ea56939ecd98a45c076a998890"
+    ]
+  }
+}

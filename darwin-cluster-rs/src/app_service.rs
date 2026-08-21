@@ -697,6 +697,16 @@ impl<T: TaskApi> TaskApi for AppControlService<T> {
             .tick_domain_input_spike(task_id, member_id, epoch, input_ids)
     }
 
+    fn tick_domain_input_spikes_bulk(
+        &mut self,
+        task_id: u32,
+        start_epoch: u64,
+        member_ticks: BTreeMap<String, Vec<Vec<u64>>>,
+    ) -> Result<Value> {
+        self.tasks
+            .tick_domain_input_spikes_bulk(task_id, start_epoch, member_ticks)
+    }
+
     fn tick_domain_output_spike(
         &mut self,
         task_id: u32,
@@ -1395,6 +1405,19 @@ mod tests {
             Ok(json!({"status": 0, "ready": false}))
         }
 
+        fn tick_domain_input_spikes_bulk(
+            &mut self,
+            task_id: u32,
+            start_epoch: u64,
+            member_ticks: BTreeMap<String, Vec<Vec<u64>>>,
+        ) -> Result<Value> {
+            self.calls.push(format!(
+                "input_bulk:{task_id}:{start_epoch}:{}",
+                member_ticks.values().next().map(Vec::len).unwrap_or_default()
+            ));
+            Ok(json!({"status": 0, "ready": true, "epoch_count": 2, "spk_id": 10}))
+        }
+
         fn tick_domain_output_spike(
             &mut self,
             task_id: u32,
@@ -1475,6 +1498,19 @@ mod tests {
             false
         );
         assert_eq!(
+            service
+                .tick_domain_input_spikes_bulk(
+                    7,
+                    4,
+                    BTreeMap::from([
+                        ("fanout-a".to_string(), vec![vec![1], vec![]]),
+                        ("fanout-b".to_string(), vec![vec![], vec![2]]),
+                    ]),
+                )
+                .unwrap()["epoch_count"],
+            2
+        );
+        assert_eq!(
             service.tick_domain_output_spike(7, "fanout-a", 9).unwrap(),
             vec![vec![4097]]
         );
@@ -1491,6 +1527,7 @@ mod tests {
             service.tasks.calls,
             [
                 "input:7:fanout-a:3",
+                "input_bulk:7:4:2",
                 "output:7:fanout-a:9",
                 "reset:7",
                 "deadline:7:4",

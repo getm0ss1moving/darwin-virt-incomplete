@@ -126,6 +126,16 @@ pub trait TaskApi {
             "TickDomain input is not implemented by this service",
         ))
     }
+    fn tick_domain_input_spikes_bulk(
+        &mut self,
+        _task_id: u32,
+        _start_epoch: u64,
+        _member_ticks: BTreeMap<String, Vec<Vec<u64>>>,
+    ) -> Result<Value> {
+        Err(invalid_input(
+            "TickDomain bulk input is not implemented by this service",
+        ))
+    }
     fn tick_domain_output_spike(
         &mut self,
         _task_id: u32,
@@ -293,6 +303,20 @@ impl TaskApi for SingleBoardTaskService {
         input_ids: Vec<u64>,
     ) -> Result<Value> {
         self.tick_domain_input_spikes(task_id, member_id, epoch, input_ids)
+    }
+
+    fn tick_domain_input_spikes_bulk(
+        &mut self,
+        task_id: u32,
+        start_epoch: u64,
+        member_ticks: BTreeMap<String, Vec<Vec<u64>>>,
+    ) -> Result<Value> {
+        SingleBoardTaskService::tick_domain_input_spikes_bulk(
+            self,
+            task_id,
+            start_epoch,
+            member_ticks,
+        )
     }
 
     fn tick_domain_output_spike(
@@ -631,6 +655,24 @@ fn dispatch_inner(
                     string_arg(args, "member_id")?,
                     u64_arg(args, "epoch")?,
                     input_ids,
+                )?,
+                Vec::new(),
+            ))
+        }
+        "tick_domain_input_spikes_bulk" => {
+            let member_ticks = serde_json::from_slice::<BTreeMap<String, Vec<Vec<u64>>>>(
+                &request.body,
+            )
+            .map_err(|error| {
+                invalid_input(format!(
+                    "tick_domain_input_spikes_bulk body must map member IDs to tick arrays: {error}"
+                ))
+            })?;
+            Ok((
+                api.tick_domain_input_spikes_bulk(
+                    u32_arg(args, "task_id")?,
+                    u64_arg(args, "start_epoch")?,
+                    member_ticks,
                 )?,
                 Vec::new(),
             ))
@@ -1265,6 +1307,28 @@ mod tests {
             Ok(json!({"status": 0, "ready": true, "epoch": epoch, "spk_id": 9}))
         }
 
+        fn tick_domain_input_spikes_bulk(
+            &mut self,
+            task_id: u32,
+            start_epoch: u64,
+            member_ticks: BTreeMap<String, Vec<Vec<u64>>>,
+        ) -> Result<Value> {
+            let epoch_count = member_ticks.values().next().map(Vec::len).unwrap_or_default();
+            self.tick_domain_calls.push(json!({
+                "operation": "input_bulk",
+                "task_id": task_id,
+                "start_epoch": start_epoch,
+                "member_ticks": member_ticks,
+            }));
+            Ok(json!({
+                "status": 0,
+                "ready": true,
+                "start_epoch": start_epoch,
+                "epoch_count": epoch_count,
+                "spk_id": 10,
+            }))
+        }
+
         fn tick_domain_output_spike(
             &mut self,
             task_id: u32,
@@ -1390,6 +1454,20 @@ mod tests {
         let input = dispatch(&mut session, &mut api, &input);
         assert_eq!(input.header["args"]["ready"], true);
 
+        let bulk = request(
+            "tick_domain_input_spikes_bulk",
+            json!({"task_id": 7, "start_epoch": 4}),
+            serde_json::to_vec(&json!({
+                "fanout-a": [[1], []],
+                "fanout-b": [[], [2]],
+            }))
+            .unwrap(),
+        );
+        let bulk = dispatch(&mut session, &mut api, &bulk);
+        assert_eq!(bulk.header["args"]["ready"], true);
+        assert_eq!(bulk.header["args"]["epoch_count"], 2);
+        assert_eq!(bulk.header["args"]["spk_id"], 10);
+
         let output = request(
             "tick_domain_output_spike",
             json!({"task_id": 7, "member_id": "fanout-a", "data_id": 9}),
@@ -1412,7 +1490,8 @@ mod tests {
             let response = dispatch(&mut session, &mut api, &request(name, args, Vec::new()));
             assert_eq!(response.header["args"]["status"], 0);
         }
-        assert_eq!(api.tick_domain_calls.len(), 5);
+        assert_eq!(api.tick_domain_calls.len(), 6);
+        assert_eq!(api.tick_domain_calls[1]["operation"], "input_bulk");
     }
 
     fn request(api_name: &str, args: Value, body: Vec<u8>) -> RpcFrame {

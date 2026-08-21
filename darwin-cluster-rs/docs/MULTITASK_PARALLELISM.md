@@ -17,6 +17,7 @@ round，以及 Darwin 的全局时间推进。2026-08-03/04 的双 97-core 真�
 | 多端口 SPK 同时推进 | **不正确** | 输出 tick 丢失/偏移，结果随端口竞争变化 | 强制串行硬件执行 |
 | 双端口 READ | bit-exact | 串行合计 `6.83 ms`，并行 `7.50 ms` | 已撤回 |
 | 推理请求微批 | bit-exact | 公平基线 `47.66 ms`，异步提交 `48.44 ms` | 默认关闭，按 workload 显式开启 |
+| TickDomain 成员感知 bulk | 离线 bit-exact；正式 HIL 待恢复 | 旧物理 bulk 路径 `4.093x`；新版复测被 Node owner 消失阻断 | 代码可用，生产签发要求新版 `>=2.0x` HIL |
 
 因此，两端默认 `MAX_BATCH=1`，私有显式、流式和缓存路径也默认关闭。冷部署可以使用
 公开 `task_create_many` 形成跨任务 part wave；重复 exact deployment 可显式启用 Node
@@ -195,6 +196,115 @@ multi-port SPK is serialized: independent DMA tick markers do not preserve
 one global hardware time step
 ```
 
+### 双副本 Data Parallel 端到端吞吐门
+
+旧的 `hil_parallel_multitask.py` 使用两个 97-core 实例，但两者输入完全相同，主要用于
+确认先提交后回收输出的 pipeline 正确性；它不能单独证明“同一网络的两个副本分别处理
+不同样本”这一标准 Data Parallel 场景。专用 runner
+`tests/hil_data_parallel_throughput.py` 补齐以下门禁：
+
+- 同一动态模型路径实例化两次，或显式传入同一逻辑网络的两个 placement variant；
+- A/B 输入的 SHA-256 必须不同，默认使用 `dense` 与 `alternating`，也可传入两份 JSON tick fixture；
+- 严格串行基线与两个独立应用线程并发提交的 DP 路径逐轮交替测量；
+- 每个副本必须与自己的串行 golden bit-exact，默认还要求不同输入产生不同输出；
+- 报告 pair latency、每副本 submit/output/e2e 的 mean/p50/p95/p99、总 samples/s 与 speedup；
+- 部署前必须为 `0 task / 0 core`，结束后必须恢复同一状态。
+
+示例：
+
+```bash
+python tests/hil_data_parallel_throughput.py \
+  --window-id dp-h2-01 \
+  --model /models/fanout-dynamic \
+  --input-a-pattern dense \
+  --input-b-pattern alternating \
+  --warmups 2 --repeats 30 \
+  --output /tmp/data-parallel-throughput.json
+```
+
+runner 位于容器而隔离 Cluster 位于 Host 时，增加
+`--api-host <host-ip> --api-port <isolated-port>`。
+
+若硬件 bundle 只能预先物化为两个不同 placement 路径，则改用
+`--model-pair /models/fanout-top /models/fanout-bottom --logical-model-id fanout-v1`；显式
+逻辑模型标识用于防止误把两个不同网络当成 DP 副本。
+
+若模型输入不是受控 fanout 的原始 neuron ID `0/1024`，使用
+`--input-a-json/--input-b-json` 提供两份 original global neuron ID tick 数组。这个门测量
+的是 RuntimeOS/Cluster/Node/DMA/输出解码的端到端吞吐；安全 Node 仍可能把两个 SPK
+物理 round 串行化，因此 `speedup_mean` 必须按报告解释，不能预设为接近 `2x`。
+
+仓库内的 `tests/fixtures/fanout_input_b_equal_events_burst.json` 可与默认 dense A 配对，
+形成同为 8 ticks/16 events、但时间分布不同的等总事件量输入门。另一个
+`fanout_input_b_dense_neuron_1.json` 用于验证网络的输入等价类：该 fanout 会让 neuron 0/1
+产生相同输出，runner 应在默认严格模式下拒绝把它当作可区分 DP 证据。
+
+2026-08-21 真板执行了 4 个独立干净 H2 窗口，每窗 1 次预热与 6 次正式采样。两个 97-core
+副本分别驻留 DMA2/DMA3，A/B 均为 8 ticks/16 events，但事件时间分布不同；输出为
+7/4 spikes，24/24 串行和 24/24 DP 样本均逐副本 bit-exact：
+
+| 模式 | mean | p95 | p99 | 吞吐 |
+|---|---:|---:|---:|---:|
+| 严格串行 | `54.370 ms` | `56.690 ms` | `59.191 ms` | `36.785 samples/s` |
+| 两应用线程 DP 提交 | `53.936 ms` | `56.905 ms` | `59.606 ms` | `37.081 samples/s` |
+
+均值比值为 `1.008x`，配对延迟改善的 95% 区间为 `[-0.659, 1.527] ms`，跨过 0；因此
+correctness 门通过，但不能签发吞吐提升。结果符合当前全局 tick 安全策略：应用可以并发排队，
+物理 SPK 仍保序。机器证据见
+[`evidence/20260821-data-parallel-different-input-throughput-hil.json`](evidence/20260821-data-parallel-different-input-throughput-hil.json)。
+
+### 2x 实现：成员感知的原子 bulk 窗口
+
+独立 task 的并发 SPK 无法突破全局 tick 串行边界，因此 2x 路径不再让两个 DMA stream
+各自携带 marker，而是把两个逻辑副本编译为一个 joint physical task，并增加正式 RPC：
+
+```text
+tick_domain_input_spikes_bulk(task_id, start_epoch,
+  {fanout-a: [tick0..tickN], fanout-b: [tick0..tickN]})
+  -> 校验活动成员集合、等长窗口、输入命名空间和 1..64 上限
+  -> 按 physical epoch 合并两个成员事件
+  -> 一次 SPK(N ticks)
+tick_domain_output_spike(member, spk_id)
+  -> 一次 physical READ
+  -> 按 manifest output ownership 解复用并缓存
+  -> 全窗输出验证成功后 epoch 一次推进 N
+```
+
+与原单 epoch API 相比，窗口 N 的物理请求数从 `N SPK + N READ` 降为
+`1 SPK + 1 READ`，同时维持唯一 tick owner。状态机拒绝部分成员、重复/错位 epoch、空窗、
+超过 64 epoch、成员长度不等、越界输入和输出 tick 数不等；发送或解复用失败会 poison
+整个 TickDomain，必须显式 reset。
+
+硬门 runner 为 `tests/hil_tick_domain_bulk_2x.py`。它使用同一 resident joint task，A 为
+dense 输入、B 为 alternating 输入，分别在 4/8/16 epoch 上比较“逐 epoch member RPC”与
+“一个 bulk RPC”，并要求：
+
+- A/B 输入确实不同；
+- 两成员输出逐 tick bit-exact 且均有可观察输出；
+- aggregate speedup `>=2.0x`；
+- 最大 16-epoch 窗口 speedup `>=2.0x`；
+- 开始与 cleanup 后均为 `1 node / 0 task / 0 core`。
+
+旧的 legacy joint-task bulk 真板证据为：31 个物理 epoch、62 个 member-epoch，串行
+`188.34 member-epochs/s`、bulk `770.81 member-epochs/s`、aggregate `4.092683x`；窗口
+4/8/16 分别为 `3.037x/5.075x/6.270x`。它证明批量化有足够的性能余量，但输入不是新版
+成员感知 API 的不同流，不能直接签发新版。
+
+2026-08-21 新版 HIL 的阻塞根因最终定位为 reply 端口错配：Node 固定回连
+`49327/49328`，现有容器实际发布 `49227/49228`。使用两个无 DMA 的临时 TCP relay 后，
+NodeStatus 恢复为 `tasks=[]/recovery_required=false`。同一 194-core bundle 完成覆盖式 Deploy，
+再按 `fanout-a -> fanout-b` 顺序释放逻辑成员；最后一个 member release 触发物理 Destroy，
+资源恢复 `1/0/0`。这也修复了旧 runner 直接 `task_release`、被 TickDomain 生命周期保护拒绝
+的问题。
+
+随后硬门完整通过：窗口 4/8/16 的 speedup 分别为 `3.431x/5.490x/7.781x`，aggregate
+为 `5.946x`；两成员输入 digest 不同，所有窗口的输出均逐 tick bit-exact，两个成员均有
+可观察输出。cleanup 后 journal 为空、app 已卸载、最终资源为 `1/0/0`。本次只使用 41/64
+次 H2 写预算，没有执行 Type 9、驱动重载、reboot 或断电。机器证据为
+[`evidence/20260821-tickdomain-bulk-2x-hil.json`](evidence/20260821-tickdomain-bulk-2x-hil.json)，
+恢复证据为
+[`evidence/20260821-tickdomain-member-cleanup.json`](evidence/20260821-tickdomain-member-cleanup.json)。
+
 ### 为什么 SPK 不能直接并行
 
 每个 SPK DMA stream 都含 `DMA_SWITCH_TIME_STEP`。真板表明它不是“每端口独立的同一个
@@ -284,6 +394,13 @@ HIL 入口：
 
 ```bash
 python tests/hil_parallel_multitask.py ...
+python tests/hil_data_parallel_throughput.py ...
+python tests/hil_tick_domain_bulk_2x.py \
+  --dpk /path/to/tickdomain-fanout-twin.dpk \
+  --report /tmp/tickdomain-bulk-2x.json
+python tests/hil_tick_domain_cleanup.py \
+  --task-id 1 --app-id 1 --expected-cores 194 \
+  --report /tmp/tickdomain-member-cleanup.json
 python tests/hil_parallel_deploy.py ...
 python tests/hil_stream_cache_deploy.py ...
 ```

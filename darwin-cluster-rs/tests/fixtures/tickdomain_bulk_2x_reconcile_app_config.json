@@ -1,0 +1,14 @@
+{
+  "state_root": "/tmp/darwin-virt-2x-reconcile/apps",
+  "board_id": 0,
+  "api_ip": "127.0.0.1",
+  "api_port": 8089,
+  "public_ip": "127.0.0.1",
+  "port_start": 55120,
+  "port_end": 55130,
+  "python_executable": "/usr/bin/python3",
+  "max_upload_bytes": 67108864,
+  "max_extracted_bytes": 268435456,
+  "startup_grace_ms": 1500,
+  "shutdown_grace_ms": 2000
+}
