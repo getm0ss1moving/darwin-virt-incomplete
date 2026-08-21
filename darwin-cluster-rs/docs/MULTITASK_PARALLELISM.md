@@ -305,6 +305,18 @@ NodeStatus 恢复为 `tasks=[]/recovery_required=false`。同一 194-core bundle
 恢复证据为
 [`evidence/20260821-tickdomain-member-cleanup.json`](evidence/20260821-tickdomain-member-cleanup.json)。
 
+### 等总工作量的合并单任务基线
+
+为避免把“两个任务串行”当成唯一基线，新增 `tests/hil_merged_input_baseline.py`：将 A/B
+两个成员的每个 epoch 输入合并为一份输入，使用一个普通 `board_global_serial` 任务逐事件
+提交。基线与候选保持相同的总输入事件数（本次 16 个 epoch、48 个事件），并逐 tick 比较输出。
+
+2026-08-21 真板结果：TickDomain 成员感知 bulk 为 `28.118 ms`，单一合并任务为
+`201.966 ms`，两者均处理 48 个输入事件且输出逐 tick bit-exact；合并基线/候选时间比为
+`7.183x`。清场后恢复 `1 node / 0 task / 0 core`。该数字衡量时间域批处理与协议合并收益，
+不是“两个独立空间任务同时占用芯片”的纯空间并行证明；纯空间 DP 仍为 `1.008x`。机器证据见
+[`evidence/20260821-merged-input-baseline-hil.json`](evidence/20260821-merged-input-baseline-hil.json)。
+
 ### 为什么 SPK 不能直接并行
 
 每个 SPK DMA stream 都含 `DMA_SWITCH_TIME_STEP`。真板表明它不是“每端口独立的同一个

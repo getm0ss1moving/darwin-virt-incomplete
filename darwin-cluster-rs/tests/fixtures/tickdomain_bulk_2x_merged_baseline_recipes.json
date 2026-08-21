@@ -1,0 +1,49 @@
+{
+  "format_version": 1,
+  "board_id": 0,
+  "board_node_id": 0,
+  "input_dma_port": 0,
+  "tick_len_ms": 1,
+  "placement_policy": "best_fit",
+  "sync_target": {
+    "ip": "172.31.111.35",
+    "port": 9217,
+    "board_id": 0,
+    "node_id": 32768
+  },
+  "models": [
+    {
+      "name": "tickdomain-fanout-twin",
+      "model_path": "config/tickdomain-fanout-twin",
+      "config": "config/tickdomain-fanout-twin",
+      "input_edge": "left",
+      "tick_count": 9,
+      "drain_ticks": 1,
+      "verification_input_id": 0,
+      "tick_domain": "tick-domain-fanout.json",
+      "compatibility": {
+        "profile_id": "h1-fanout-v1",
+        "requested_mode": "tick_domain_lockstep",
+        "config_sha256": "c680b42f4a31f1e796d55d9255394a5575c4a8a8a98ea155d52c5d149864beb7",
+        "proof": "proofs/fanout-h1-matrix-v1.json",
+        "proof_sha256": "6bf0e82c888b521f4e3386d91400ed01d371cdfb284c7bbc9767318e9a989805"
+      }
+    },
+    {
+      "name": "fanout-merged-baseline",
+      "model_path": "config/merged-baseline",
+      "config": "config/merged-baseline",
+      "input_edge": "left",
+      "tick_count": 9,
+      "drain_ticks": 1,
+      "verification_input_id": 0,
+      "compatibility": {
+        "profile_id": "merged-baseline-v1",
+        "requested_mode": "board_global_serial",
+        "config_sha256": "c680b42f4a31f1e796d55d9255394a5575c4a8a8a98ea155d52c5d149864beb7",
+        "proof": "proofs/fanout-h1-matrix-v1.json",
+        "proof_sha256": "6bf0e82c888b521f4e3386d91400ed01d371cdfb284c7bbc9767318e9a989805"
+      }
+    }
+  ]
+}
