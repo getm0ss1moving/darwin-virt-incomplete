@@ -1,0 +1,63 @@
+{
+  "app_id": 1,
+  "app_info": [
+    "http://127.0.0.1:55120",
+    "",
+    0
+  ],
+  "baseline": {
+    "node_count": 1,
+    "task_ids": [],
+    "used_cores": 0
+  },
+  "cleanup": [
+    {
+      "operation": "task_release",
+      "status": 1,
+      "task_id": 1
+    },
+    {
+      "error": "TimeoutError(\"resource fence expected={'node_count': 1, 'task_ids': [], 'used_cores': 0}, observed={'node_count': 1, 'task_ids': [1], 'used_cores': 194}\")",
+      "operation": "task_release"
+    },
+    {
+      "error": "Exception('Uninstall app 1 fail, error code:1.')",
+      "operation": "uninstall_app"
+    },
+    {
+      "error": "TimeoutError(\"resource fence expected={'node_count': 1, 'task_ids': [], 'used_cores': 0}, observed={'node_count': 1, 'task_ids': [1], 'used_cores': 194}\")",
+      "operation": "final_fence"
+    }
+  ],
+  "dpk": "/tmp/darwin-virt-2x-hil/tickdomain-cluster-fanout-twin-v1.dpk",
+  "dpk_sha256": "a8f0ef3117fb2f06f3efcd03b6006a510dd5bd7f53e23d9c9193efa9de0cff19",
+  "finished_at": "2026-08-21T12:34:18.475744+00:00",
+  "hardware_window": {
+    "estimated_write_operations": 3,
+    "last_operation": "app_scoped_cleanup",
+    "max_write_operations": 64,
+    "requires_clean_start_and_finish": true,
+    "writes": 3
+  },
+  "mode": "reconcile_only",
+  "model_path": "config/tickdomain-fanout-twin",
+  "note": "exact bundle fenced; cleanup will release task and uninstall app",
+  "performance_samples": 0,
+  "resident": {
+    "node_count": 1,
+    "task_ids": [
+      1
+    ],
+    "used_cores": 194
+  },
+  "schema": "darwin.tickdomain-bulk-2x-hil.v1",
+  "stage": "reconcile_deploy_fenced",
+  "started_at": "2026-08-21T12:33:44.727696+00:00",
+  "task_id": 1,
+  "threshold": 2.0,
+  "windows": [
+    4,
+    8,
+    16
+  ]
+}

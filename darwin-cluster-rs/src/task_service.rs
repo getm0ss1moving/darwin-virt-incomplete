@@ -763,9 +763,17 @@ struct ActiveTickDomain {
     member_keys: BTreeMap<String, u32>,
     lifecycle: TickDomainLifecycle,
     coordinator: TickDomainCoordinator,
-    inflight_epochs: BTreeMap<u32, u64>,
+    inflight_epochs: BTreeMap<u32, TickDomainInflightWindow>,
     output_cache: BTreeMap<u32, TickDomainOutputCache>,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct TickDomainInflightWindow {
+    start_epoch: u64,
+    epoch_count: usize,
+}
+
+const MAX_TICK_DOMAIN_BULK_EPOCHS: usize = 64;
 
 struct TickDomainOutputCache {
     outputs: BTreeMap<String, Vec<Vec<u64>>>,
@@ -1932,7 +1940,12 @@ impl SingleBoardTaskService {
                 }
                 TickDomainBarrier::Ready { member_ticks, .. } => {
                     let mut merged_tick = Vec::new();
-                    for member in &domain.manifest.members {
+                    for member in domain
+                        .manifest
+                        .members
+                        .iter()
+                        .filter(|member| domain.member_keys.contains_key(&member.member_id))
+                    {
                         merged_tick.extend_from_slice(
                             &member_ticks[&domain.member_keys[&member.member_id]],
                         );
@@ -1960,8 +1973,134 @@ impl SingleBoardTaskService {
             .as_mut()
             .expect("TickDomain disappeared after submission")
             .inflight_epochs
-            .insert(spk_id, epoch);
+            .insert(
+                spk_id,
+                TickDomainInflightWindow {
+                    start_epoch: epoch,
+                    epoch_count: 1,
+                },
+            );
         Ok(json!({"status": 0, "ready": true, "epoch": epoch, "spk_id": spk_id}))
+    }
+
+    /// Submits a complete multi-member TickDomain window as one physical SPK.
+    /// The request is atomic: every active member must supply the same number
+    /// of epochs, so the hardware still observes exactly one tick owner and
+    /// one merged ingress stream.
+    pub fn tick_domain_input_spikes_bulk(
+        &mut self,
+        task_id: u32,
+        start_epoch: u64,
+        member_ticks: BTreeMap<String, Vec<Vec<u64>>>,
+    ) -> Result<Value> {
+        self.ensure_board_operational("tick_domain_input_spikes_bulk")?;
+        let member_ticks = {
+            let task = self.active_task(task_id)?;
+            member_ticks
+                .into_iter()
+                .map(|(member_id, ticks)| {
+                    let ticks = ticks
+                        .into_iter()
+                        .map(|tick| {
+                            tick.into_iter()
+                                .map(|input_id| task.to_original(input_id))
+                                .collect::<Result<Vec<_>>>()
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok((member_id, ticks))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?
+        };
+        let (merged_ticks, epoch_count) = {
+            let task = self.active_task_mut(task_id)?;
+            let domain = task.tick_domain_runtime.as_mut().ok_or_else(|| {
+                invalid_input(format!("task {task_id} has no active TickDomain manifest"))
+            })?;
+            if domain.lifecycle.is_poisoned() {
+                return Err(invalid_input(format!(
+                    "TickDomain {:?} is poisoned",
+                    domain.manifest.domain_id
+                )));
+            }
+            let active_member_ids = domain.active_member_ids();
+            let supplied_member_ids = member_ticks.keys().cloned().collect::<BTreeSet<_>>();
+            if supplied_member_ids != active_member_ids {
+                let missing = active_member_ids
+                    .difference(&supplied_member_ids)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let unknown = supplied_member_ids
+                    .difference(&active_member_ids)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                return Err(invalid_input(format!(
+                    "TickDomain bulk window member mismatch: missing={missing:?} unknown={unknown:?}"
+                )));
+            }
+            let epoch_count = member_ticks
+                .values()
+                .next()
+                .map(Vec::len)
+                .unwrap_or_default();
+            if epoch_count == 0 || epoch_count > MAX_TICK_DOMAIN_BULK_EPOCHS {
+                return Err(invalid_input(format!(
+                    "TickDomain bulk window length {epoch_count} is outside 1..={MAX_TICK_DOMAIN_BULK_EPOCHS}"
+                )));
+            }
+            if member_ticks.values().any(|ticks| ticks.len() != epoch_count) {
+                return Err(invalid_input(
+                    "TickDomain bulk members must supply equal epoch counts",
+                ));
+            }
+            let mut merged_ticks = vec![Vec::new(); epoch_count];
+            for member in domain
+                .manifest
+                .members
+                .iter()
+                .filter(|member| domain.member_keys.contains_key(&member.member_id))
+            {
+                let ticks = &member_ticks[&member.member_id];
+                for (tick_index, tick) in ticks.iter().enumerate() {
+                    for input_id in tick {
+                        if !member.input_ids.contains(input_id) {
+                            return Err(invalid_input(format!(
+                                "input {input_id} is outside TickDomain member {:?} namespace",
+                                member.member_id
+                            )));
+                        }
+                    }
+                    merged_ticks[tick_index].extend_from_slice(tick);
+                }
+            }
+            domain.coordinator.begin_window(start_epoch, epoch_count)?;
+            (merged_ticks, epoch_count)
+        };
+        let spk_id = match self.enqueue_original_spikes(task_id, merged_ticks) {
+            Ok(spk_id) => spk_id,
+            Err(error) => {
+                self.poison_tick_domain(task_id);
+                return Err(error);
+            }
+        };
+        self.active_task_mut(task_id)?
+            .tick_domain_runtime
+            .as_mut()
+            .expect("TickDomain disappeared after bulk submission")
+            .inflight_epochs
+            .insert(
+                spk_id,
+                TickDomainInflightWindow {
+                    start_epoch,
+                    epoch_count,
+                },
+            );
+        Ok(json!({
+            "status": 0,
+            "ready": true,
+            "start_epoch": start_epoch,
+            "epoch_count": epoch_count,
+            "spk_id": spk_id,
+        }))
     }
 
     pub fn tick_domain_output_spikes(
@@ -1991,11 +2130,19 @@ impl SingleBoardTaskService {
         let domain = task.tick_domain_runtime.as_mut().ok_or_else(|| {
             invalid_input(format!("task {task_id} has no active TickDomain manifest"))
         })?;
-        let epoch = domain.inflight_epochs.remove(&spk_id).ok_or_else(|| {
+        let window = domain.inflight_epochs.remove(&spk_id).ok_or_else(|| {
             invalid_input(format!("spike request {spk_id} is not a TickDomain epoch"))
         })?;
         let demux_started = Instant::now();
         let physical_ticks = physical.len();
+        if physical_ticks != window.epoch_count {
+            domain.lifecycle.poison();
+            domain.coordinator.poison();
+            return Err(invalid_data(format!(
+                "TickDomain window at epoch {} expected {} output ticks, got {physical_ticks}",
+                window.start_epoch, window.epoch_count
+            )));
+        }
         let physical_events = physical.iter().map(Vec::len).sum::<usize>();
         let mut outputs = domain
             .manifest
@@ -2024,7 +2171,9 @@ impl SingleBoardTaskService {
                             .input_events(physical_events)
                             .outcome("error")
                             .detail(format!(
-                                "epoch={epoch} output={output_id} logical_owners={}",
+                                "start_epoch={} epoch_count={} output={output_id} logical_owners={}",
+                                window.start_epoch,
+                                window.epoch_count,
                                 owners.len()
                             )),
                     );
@@ -2043,7 +2192,9 @@ impl SingleBoardTaskService {
             .map(Vec::len)
             .sum::<usize>();
         let member_count = outputs.len();
-        domain.coordinator.commit(epoch)?;
+        domain
+            .coordinator
+            .commit_window(window.start_epoch, window.epoch_count)?;
         emit(
             TraceEvent::new("cluster", "tick_domain_demux")
                 .task_id(Some(task_id))
@@ -2052,7 +2203,10 @@ impl SingleBoardTaskService {
                 .ticks(physical_ticks)
                 .input_events(physical_events)
                 .output_events(logical_events)
-                .detail(format!("epoch={epoch} members={member_count}")),
+                .detail(format!(
+                    "start_epoch={} epoch_count={} members={member_count}",
+                    window.start_epoch, window.epoch_count
+                )),
         );
         let remaining_member_ids = domain.active_member_ids();
         domain.output_cache.insert(

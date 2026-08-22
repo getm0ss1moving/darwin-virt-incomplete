@@ -1,0 +1,52 @@
+{
+  "app_id": 1,
+  "expected_cores": 194,
+  "final_resource": {
+    "node_count": 1,
+    "task_ids": [],
+    "used_cores": 0
+  },
+  "finished_at": "2026-08-21T12:35:56.319291+00:00",
+  "initial_resource": {
+    "node_count": 1,
+    "task_ids": [
+      1
+    ],
+    "used_cores": 194
+  },
+  "operations": [
+    {
+      "member_id": "fanout-a",
+      "operation": "tick_domain_release_member",
+      "outcome": {
+        "destroyed": false,
+        "remaining_member_ids": [
+          "fanout-b"
+        ],
+        "status": 0
+      }
+    },
+    {
+      "member_id": "fanout-b",
+      "operation": "tick_domain_release_member",
+      "outcome": {
+        "destroyed": true,
+        "remaining_member_ids": [],
+        "status": 0
+      }
+    }
+  ],
+  "resource_after_release": {
+    "node_count": 1,
+    "task_ids": [],
+    "used_cores": 0
+  },
+  "schema": "darwin.tickdomain-member-cleanup.v1",
+  "stage": "passed_and_clean",
+  "started_at": "2026-08-21T12:35:55.971694+00:00",
+  "task_id": 1,
+  "uninstall_result": {
+    "msg": "uninstall dpk successfully!",
+    "status": 0
+  }
+}

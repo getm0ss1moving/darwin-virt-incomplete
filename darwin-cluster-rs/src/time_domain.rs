@@ -376,15 +376,56 @@ impl TickDomainCoordinator {
     }
 
     pub fn commit(&mut self, epoch: u64) -> Result<()> {
-        if self.phase != TickDomainPhase::InFlight || epoch != self.epoch {
+        self.commit_window(epoch, 1)
+    }
+
+    /// Atomically reserves a contiguous physical-epoch window.  The caller
+    /// must have validated and supplied every active member before entering
+    /// this path; unlike `submit`, no partial window is retained.
+    pub fn begin_window(&mut self, start_epoch: u64, epoch_count: usize) -> Result<()> {
+        if epoch_count == 0 {
+            return Err(invalid_input(
+                "TickDomain bulk window must contain at least one epoch",
+            ));
+        }
+        if self.phase != TickDomainPhase::Collecting || !self.pending.is_empty() {
             return Err(invalid_input(format!(
-                "cannot commit TickDomain epoch {epoch} while current epoch {} is {:?}",
+                "cannot begin TickDomain window at epoch {start_epoch} while current epoch {} is {:?}",
                 self.epoch, self.phase
             )));
         }
+        if start_epoch != self.epoch {
+            return Err(invalid_input(format!(
+                "TickDomain window start {start_epoch} differs from current {}",
+                self.epoch
+            )));
+        }
+        let epoch_count = u64::try_from(epoch_count)
+            .map_err(|_| invalid_input("TickDomain bulk window length exceeds u64"))?;
+        self.epoch
+            .checked_add(epoch_count)
+            .ok_or_else(|| invalid_input("TickDomain epoch window overflows u64"))?;
+        self.phase = TickDomainPhase::InFlight;
+        Ok(())
+    }
+
+    pub fn commit_window(&mut self, start_epoch: u64, epoch_count: usize) -> Result<()> {
+        if epoch_count == 0 {
+            return Err(invalid_input(
+                "TickDomain committed window must contain at least one epoch",
+            ));
+        }
+        if self.phase != TickDomainPhase::InFlight || start_epoch != self.epoch {
+            return Err(invalid_input(format!(
+                "cannot commit TickDomain window at epoch {start_epoch} while current epoch {} is {:?}",
+                self.epoch, self.phase
+            )));
+        }
+        let epoch_count = u64::try_from(epoch_count)
+            .map_err(|_| invalid_input("TickDomain bulk window length exceeds u64"))?;
         self.epoch = self
             .epoch
-            .checked_add(1)
+            .checked_add(epoch_count)
             .ok_or_else(|| invalid_input("TickDomain epoch overflows u64"))?;
         self.pending.clear();
         self.phase = TickDomainPhase::Collecting;
@@ -1104,6 +1145,29 @@ mod tests {
         assert!(coordinator.submit(7, 1, vec![]).is_err());
         coordinator.commit(0).unwrap();
         assert_eq!(coordinator.epoch(), 1);
+    }
+
+    #[test]
+    fn bulk_window_advances_once_and_rejects_partial_barrier_state() {
+        let mut coordinator = TickDomainCoordinator::new([7, 8]).unwrap();
+        coordinator.begin_window(0, 16).unwrap();
+        assert_eq!(coordinator.epoch(), 0);
+        assert!(coordinator.begin_window(0, 1).is_err());
+        assert!(coordinator.commit_window(0, 0).is_err());
+        coordinator.commit_window(0, 16).unwrap();
+        assert_eq!(coordinator.epoch(), 16);
+        assert!(coordinator.begin_window(15, 1).is_err());
+
+        coordinator.submit(7, 16, vec![11]).unwrap();
+        assert!(coordinator.begin_window(16, 2).is_err());
+    }
+
+    #[test]
+    fn bulk_window_rejects_empty_and_overflow() {
+        let mut coordinator = TickDomainCoordinator::new([7, 8]).unwrap();
+        assert!(coordinator.begin_window(0, 0).is_err());
+        coordinator.epoch = u64::MAX;
+        assert!(coordinator.begin_window(u64::MAX, 2).is_err());
     }
 
     #[test]

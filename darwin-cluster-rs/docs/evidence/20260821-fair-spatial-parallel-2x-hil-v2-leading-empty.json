@@ -1,0 +1,73 @@
+{
+  "cross_replica_outputs_distinct": true,
+  "error": "AssertionError({'actual': ([[1025], [1025], [1025], [1025], [1025], [1025], [1025], [1025]], [[1025], [], [1025], [], [1025], [], [1025], []]), 'golden': ([[], [1025], [1025], [1025], [1025], [1025], [1025], [1025]], [[], [1025], [], [1025], [], [1025], [], [1025]])})",
+  "final_resources": {
+    "task_ids": [],
+    "used_cores": 0
+  },
+  "hardware_window": {
+    "estimated_write_operations": 64,
+    "max_write_operations": 64,
+    "requires_clean_start_and_finish": true,
+    "window_id": "dp2x-fair-02"
+  },
+  "input": {
+    "different": true,
+    "events": [
+      16,
+      8
+    ],
+    "fixtures": [
+      null,
+      null
+    ],
+    "patterns": [
+      "dense",
+      "alternating"
+    ],
+    "sha256": [
+      "3edb2d509521b4e3fe1f0385f4f7732b981e796b3b96705b739fff3fe25e3430",
+      "0fd01d2659bb525fe8864eb7d017fe1814f8a65adee67f3fada8ea2e9e67df1d"
+    ],
+    "ticks": [
+      8,
+      8
+    ]
+  },
+  "logical_model_id": "fanout-97core-twin-v1",
+  "models": [
+    "/tmp/fanout-top-dma2-20260803",
+    "/tmp/fanout-bottom-dma3-20260803"
+  ],
+  "outputs": [
+    {
+      "nonempty_ticks": 7,
+      "spikes": 7,
+      "ticks": 8
+    },
+    {
+      "nonempty_ticks": 4,
+      "spikes": 4,
+      "ticks": 8
+    }
+  ],
+  "preflight": {
+    "task_ids": [],
+    "used_cores": 0
+  },
+  "resident": {
+    "task_ids": [
+      1,
+      2
+    ],
+    "used_cores": 194
+  },
+  "resident_setup_ms": 5392.558964,
+  "same_model_path": false,
+  "schema": "darwin.data_parallel_throughput_hil.v1",
+  "status": "failed",
+  "task_ids": [
+    1,
+    2
+  ]
+}

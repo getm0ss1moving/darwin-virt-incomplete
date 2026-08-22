@@ -1,0 +1,128 @@
+{
+  "baseline": "one generic task with union input and equal total events",
+  "candidate": {
+    "combined_outputs": [
+      [],
+      [
+        4097,
+        12289
+      ],
+      [
+        4097
+      ],
+      [
+        4097,
+        12289
+      ],
+      [
+        4097
+      ],
+      [
+        4097,
+        12289
+      ],
+      [
+        4097
+      ],
+      [
+        4097,
+        12289
+      ]
+    ],
+    "duration_ms": 20.342514,
+    "epoch_count": 8,
+    "input_event_count": 24,
+    "outputs": {
+      "fanout-a": [
+        [],
+        [
+          4097
+        ],
+        [
+          4097
+        ],
+        [
+          4097
+        ],
+        [
+          4097
+        ],
+        [
+          4097
+        ],
+        [
+          4097
+        ],
+        [
+          4097
+        ]
+      ],
+      "fanout-b": [
+        [],
+        [
+          12289
+        ],
+        [],
+        [
+          12289
+        ],
+        [],
+        [
+          12289
+        ],
+        [],
+        [
+          12289
+        ]
+      ]
+    },
+    "spk_ids": [
+      1
+    ]
+  },
+  "different_member_inputs": true,
+  "equal_total_input_events": true,
+  "hardware_window": {
+    "last_operation": "spk_submit",
+    "max_write_operations": 64,
+    "writes": 1
+  },
+  "merged": {
+    "duration_ms": 95.902566,
+    "input_digest": "4b58f1c2f1a3c5cbb89856e59a4a3d5afb2802ab8c13d132beeb3ab1a9f97ac9",
+    "input_event_count": 24,
+    "outputs": [
+      [],
+      [
+        4097,
+        12289
+      ],
+      [
+        4097
+      ],
+      [
+        4097,
+        12289
+      ],
+      [
+        4097
+      ],
+      [
+        4097,
+        12289
+      ],
+      [
+        4097
+      ],
+      [
+        4097,
+        12289
+      ]
+    ],
+    "spk_count": 8
+  },
+  "schema": "darwin.merged-input-baseline-hil.v1",
+  "speedup": 4.7143910531412185,
+  "status": "passed_and_clean",
+  "window": 8
+}

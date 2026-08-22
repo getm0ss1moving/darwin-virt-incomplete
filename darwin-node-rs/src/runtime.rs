@@ -19,6 +19,7 @@ use crate::protocol::{
     COMMON_UNIT_HEADER_BYTES, NODE_SYNC_TARGET_BYTES, RUST_CACHED_DEPLOY_MAX_MESSAGES,
     RUST_NODE_STATUS_FORMAT_VERSION, RUST_NODE_STATUS_RECOVERY_REQUIRED,
 };
+use crate::reply::NODE_REPLY_PORT_END;
 use crate::telemetry::{input_spike_groups, unix_time_ms};
 use crate::trace::{emit, TraceEvent};
 
@@ -415,6 +416,7 @@ pub struct ExecutionReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchExecutionMode {
     ParallelDeploy,
+    ParallelSpike,
     Sequential { reason: String },
 }
 
@@ -568,6 +570,39 @@ struct DeployBatchPlan {
     candidates: HashMap<u32, TaskState>,
     cache_entries: Vec<DeployCacheInsert>,
 }
+
+#[derive(Debug)]
+struct ParallelSpikePlan {
+    requests: Vec<BatchRequest>,
+    tasks: Vec<TaskState>,
+    bodies: Vec<crate::protocol::SpikeBody>,
+    spike_transfers: Vec<DmaTransfer>,
+    port_owners: BTreeMap<u32, usize>,
+    tick_length_flits: BTreeMap<u32, u32>,
+    enable_flits: BTreeMap<u32, Vec<u32>>,
+    disable_flits: BTreeMap<u32, Vec<u32>>,
+    tick_count: usize,
+    time_parity: u32,
+    fired_time: u64,
+}
+
+fn claim_batch_port(
+    port_owners: &mut BTreeMap<u32, usize>,
+    port: u32,
+    request_index: usize,
+    operation: &str,
+) -> Result<(), String> {
+    if let Some(previous) = port_owners.insert(port, request_index) {
+        if previous != request_index {
+            return Err(format!(
+                "{operation} DMA port {port} is shared by requests {previous} and {request_index}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+
 
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1515,15 +1550,228 @@ impl<B: DmaBackend> NodeRuntime<B> {
                 }
                 Err(reason) => self.execute_sequential_batch(messages, reason),
             },
+            // A physical SPK advances one chip-global tick stream.  Combining
+            // two ordinary tasks here would merge their Enable/Disable flits
+            // and make their phase state look disjoint at the DMA layer while
+            // remaining shared in hardware.  Empty ticks do not create a
+            // second clock domain, so this path is deliberately serialized.
+            // TickDomain's composite-owner bulk path is the only supported
+            // multi-member optimization because it emits one owner clock and
+            // demultiplexes logical outputs above it.
             CmdType::Spk => self.execute_sequential_batch(
                 messages,
-                "multi-port SPK is serialized: independent DMA tick markers do not preserve one global hardware time step",
+                "ordinary multi-task SPK is serialized: Enable/Disable share the chip-global tick/phase; use TickDomain composite bulk for co-scheduled members",
             ),
             _ => self.execute_sequential_batch(
                 messages,
                 format!("command {command:?} is not parallelizable"),
             ),
         }
+    }
+
+    fn plan_parallel_spike(
+        &self,
+        messages: &[Message<'_>],
+    ) -> Result<ParallelSpikePlan, String> {
+        let mut requests = Vec::with_capacity(messages.len());
+        let mut tasks = Vec::with_capacity(messages.len());
+        let mut bodies = Vec::with_capacity(messages.len());
+        let mut spike_transfers = Vec::new();
+        let mut port_owners = BTreeMap::<u32, usize>::new();
+        let mut tick_length_flits = BTreeMap::<u32, u32>::new();
+        let mut enable_flits = BTreeMap::<u32, Vec<u32>>::new();
+        let mut disable_flits = BTreeMap::<u32, Vec<u32>>::new();
+        let mut shared_tick_count = None;
+        let mut shared_tick_length = None;
+        let mut shared_time_parity = None;
+
+        for (index, message) in messages.iter().enumerate() {
+            let task_id = message
+                .task_id()
+                .ok_or_else(|| format!("SPK request {index} has no task ID"))?;
+            let payload = message
+                .payload()
+                .map_err(|error| format!("SPK request {index} is invalid: {error}"))?;
+            let Payload::Spike(body) = payload else {
+                return Err(format!("SPK request {index} has the wrong payload"));
+            };
+            let task = self
+                .tasks
+                .get(&task_id)
+                .cloned()
+                .ok_or_else(|| format!("SPK task {task_id} is not deployed"))?;
+
+            let tick_count = body.ticks.len();
+            if tick_count == 0 {
+                return Err(format!("SPK task {task_id} has an empty tick body"));
+            }
+            if shared_tick_count.get_or_insert(tick_count) != &tick_count {
+                return Err(
+                    "parallel SPK requires equal tick counts so one global time step is preserved"
+                        .to_string(),
+                );
+            }
+            if shared_tick_length.get_or_insert(task.tick_length) != &task.tick_length {
+                return Err(
+                    "parallel SPK requires equal task tick lengths to preserve one physical tick"
+                        .to_string(),
+                );
+            }
+            if shared_time_parity.get_or_insert(task.time_parity) != &task.time_parity {
+                return Err(
+                    "parallel SPK requires equal task time parity before the shared round"
+                        .to_string(),
+                );
+            }
+
+            for port in task
+                .tick_length_flits
+                .keys()
+                .chain(task.enable_flits.keys())
+                .chain(task.disable_flits.keys())
+            {
+                claim_batch_port(&mut port_owners, *port, index, "parallel SPK")?;
+            }
+            let transfers = transfers_from_spike(&body);
+            for transfer in &transfers {
+                claim_batch_port(&mut port_owners, transfer.port, index, "parallel SPK")?;
+            }
+
+            for (port, value) in &task.tick_length_flits {
+                if let Some(previous) = tick_length_flits.insert(*port, *value) {
+                    if previous != *value {
+                        return Err(format!(
+                            "parallel SPK task {task_id} tick length conflicts on DMA port {port}"
+                        ));
+                    }
+                }
+            }
+            for (port, flits) in &task.enable_flits {
+                enable_flits.insert(*port, flits.clone());
+            }
+            for (port, flits) in &task.disable_flits {
+                disable_flits.insert(*port, flits.clone());
+            }
+
+            requests.push(BatchRequest {
+                request_id: message.request_id(),
+                task_id,
+                cmd_type: CmdType::Spk,
+            });
+            tasks.push(task);
+            bodies.push(body.clone());
+            spike_transfers.extend(transfers);
+        }
+
+        let Some(shared_time_parity) = shared_time_parity else {
+            return Err("parallel SPK has no tasks".to_string());
+        };
+        Ok(ParallelSpikePlan {
+            requests,
+            tasks,
+            bodies,
+            spike_transfers,
+            port_owners,
+            tick_length_flits,
+            enable_flits,
+            disable_flits,
+            tick_count: shared_tick_count.expect("parallel SPK tick count is set"),
+            time_parity: shared_time_parity,
+            fired_time: unix_time_ms(),
+        })
+    }
+
+    fn execute_parallel_spike(
+        &mut self,
+        plan: ParallelSpikePlan,
+    ) -> Result<Vec<ExecutionReport>, RuntimeError> {
+        self.ensure_hardware_ready()?;
+        self.set_batch_trace_context();
+        let mut outputs = Vec::new();
+
+        self.apply_tick_length(&plan.tick_length_flits, &mut outputs)?;
+        self.align_time_parity(plan.time_parity)?;
+
+        if let Err(error) = self.transact_map(DmaPhase::Enable, &plan.enable_flits, &mut outputs) {
+            let _ = self.transact_map(DmaPhase::Disable, &plan.disable_flits, &mut outputs);
+            return Err(error);
+        }
+        if let Err(error) = self.synchronize(ChipSyncPhase::BeforeSpike) {
+            let _ = self.transact_map(DmaPhase::Disable, &plan.disable_flits, &mut outputs);
+            return Err(error);
+        }
+
+        let leading_empty_tick = std::env::var("DARWIN_NODE_RS_PARALLEL_SPIKE_LEADING_EMPTY_TICK")
+            .as_deref()
+            == Ok("1");
+        let spike_transfers = if leading_empty_tick {
+            plan.spike_transfers
+                .iter()
+                .map(prepend_empty_output_tick)
+                .collect()
+        } else {
+            plan.spike_transfers
+        };
+        let physical_ticks = if leading_empty_tick {
+            plan.tick_count + 1
+        } else {
+            plan.tick_count
+        };
+        let spike_result = self.transact(
+            DmaPhase::Spike {
+                ticks: physical_ticks,
+            },
+            spike_transfers,
+            &mut outputs,
+        );
+        let post_sync_result = self.synchronize(ChipSyncPhase::AfterSpike);
+        let disable_result = self.transact_map(DmaPhase::Disable, &plan.disable_flits, &mut outputs);
+
+        spike_result?;
+        post_sync_result?;
+        disable_result?;
+
+        if leading_empty_tick {
+            strip_first_output_tick(&mut outputs);
+        }
+
+        let parity_delta = (plan.tick_count as u32) & 1;
+        self.current_time_parity = (self.current_time_parity + parity_delta) & 1;
+
+        let partitioned = self.partition_batch_outputs(
+            outputs,
+            &plan.port_owners,
+            plan.requests.len(),
+            "parallel SPK",
+        )?;
+
+        let mut reports = Vec::with_capacity(plan.requests.len());
+        for (index, request) in plan.requests.into_iter().enumerate() {
+            let task = &plan.tasks[index];
+            let body = &plan.bodies[index];
+            let fired_spike_groups = input_spike_groups(
+                task.task_id,
+                plan.fired_time,
+                task.tick_length,
+                task.scheduled_tick_count,
+                body,
+            );
+            if let Some(stored_task) = self.tasks.get_mut(&task.task_id) {
+                stored_task.time_parity = (stored_task.time_parity + parity_delta) & 1;
+                stored_task.scheduled_tick_count = stored_task
+                    .scheduled_tick_count
+                    .wrapping_add(plan.tick_count as u32);
+            }
+            reports.push(ExecutionReport {
+                request_id: request.request_id,
+                task_id: Some(request.task_id),
+                cmd_type: request.cmd_type,
+                outputs: partitioned[index].clone(),
+                response_body: None,
+                fired_spike_groups,
+            });
+        }
+        Ok(reports)
     }
 
     fn execute_sequential_batch(
@@ -2304,6 +2552,46 @@ fn transfers_from_common(body: &CommonBody) -> Vec<DmaTransfer> {
         .collect()
 }
 
+
+fn prepend_empty_output_tick(transfer: &DmaTransfer) -> DmaTransfer {
+    let mut flits = Vec::with_capacity(transfer.flits.len() + 1);
+    flits.push(DMA_TRANSACTION_START);
+    flits.push(DMA_SWITCH_TIME_STEP);
+    flits.extend(transfer.flits.iter().skip(1).copied());
+    DmaTransfer {
+        port: transfer.port,
+        flits: flits.into(),
+    }
+}
+
+fn strip_first_output_tick(outputs: &mut Vec<DmaOutput>) {
+    for output in outputs {
+        let mut stripped = Vec::with_capacity(output.flits.len());
+        let mut first_marker_seen = false;
+        let mut first_tick_done = false;
+        for &flit in &output.flits {
+            if !first_marker_seen {
+                if flit == DMA_SWITCH_TIME_STEP {
+                    first_marker_seen = true;
+                }
+                continue;
+            }
+            if !first_tick_done {
+                if flit == DMA_SWITCH_TIME_STEP {
+                    first_tick_done = true;
+                    stripped.push(flit);
+                } else if flit == NODE_REPLY_PORT_END {
+                    stripped.push(flit);
+                }
+                continue;
+            }
+            stripped.push(flit);
+        }
+        output.flits = stripped;
+    }
+}
+
+
 fn transfers_from_spike(body: &crate::protocol::SpikeBody) -> Vec<DmaTransfer> {
     let ports = body
         .ticks
@@ -2335,7 +2623,7 @@ fn transfers_from_spike(body: &crate::protocol::SpikeBody) -> Vec<DmaTransfer> {
 #[cfg(test)]
 mod tests {
     use super::{
-        transfers_from_spike, DeployBindingTransitionKey, DeployCacheTemplate,
+        transfers_from_spike, BatchExecutionMode, DeployBindingTransitionKey, DeployCacheTemplate,
         DeployDigestTransitionInput, NodeRuntime, DEPLOY_CACHE_MAX_BINDING_TRANSITIONS,
     };
     use crate::deployment_identity::{
@@ -2450,6 +2738,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn ordinary_multi_task_spike_batch_is_serialized_at_global_tick_gate() {
+        let (first_wire, _) = deploy_wire(1, 0, 0x1111);
+        let (second_wire, _) = deploy_wire(2, 2, 0x2222);
+        let mut runtime = NodeRuntime::new(MockDma::default());
+        runtime
+            .execute(&Message::parse(&first_wire).unwrap())
+            .unwrap();
+        runtime
+            .execute(&Message::parse(&second_wire).unwrap())
+            .unwrap();
+
+        let first_body = SpikeBody::new(vec![CommonBody::new(vec![DmaUnit::new(
+            0,
+            vec![0x10],
+        )])])
+        .encode();
+        let second_body = SpikeBody::new(vec![CommonBody::new(vec![DmaUnit::new(
+            2,
+            vec![0x20],
+        )])])
+        .encode();
+        let first = encode_message(CmdType::Spk, &[1_u64 << 50], 0, 0, &first_body);
+        let second = encode_message(CmdType::Spk, &[2_u64 << 50], 0, 0, &second_body);
+        let first = Message::parse(&first).unwrap();
+        let second = Message::parse(&second).unwrap();
+
+        let report = runtime.execute_batch(&[first, second]);
+        assert!(matches!(
+            report.mode,
+            BatchExecutionMode::Sequential { ref reason }
+                if reason.contains("chip-global tick/phase")
+        ));
+        assert_eq!(report.reports.len(), 2);
+        assert_eq!(runtime.backend().rounds.len(), 4);
     }
 
     #[test]
