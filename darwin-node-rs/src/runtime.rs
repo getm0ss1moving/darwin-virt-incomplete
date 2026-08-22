@@ -19,6 +19,7 @@ use crate::protocol::{
     COMMON_UNIT_HEADER_BYTES, NODE_SYNC_TARGET_BYTES, RUST_CACHED_DEPLOY_MAX_MESSAGES,
     RUST_NODE_STATUS_FORMAT_VERSION, RUST_NODE_STATUS_RECOVERY_REQUIRED,
 };
+use crate::reply::NODE_REPLY_PORT_END;
 use crate::telemetry::{input_spike_groups, unix_time_ms};
 use crate::trace::{emit, TraceEvent};
 
@@ -601,6 +602,12 @@ fn claim_batch_port(
     Ok(())
 }
 
+
+
+fn parallel_spike_enabled() -> bool {
+    std::env::var("DARWIN_NODE_RS_ALLOW_PARALLEL_SPIKE").as_deref()
+        == Ok("I_ACCEPT_UNVERIFIED_PARALLEL_SPIKE")
+}
 
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1548,6 +1555,10 @@ impl<B: DmaBackend> NodeRuntime<B> {
                 }
                 Err(reason) => self.execute_sequential_batch(messages, reason),
             },
+            CmdType::Spk if !parallel_spike_enabled() => self.execute_sequential_batch(
+                messages,
+                "parallel SPK is disabled by default; set DARWIN_NODE_RS_ALLOW_PARALLEL_SPIKE",
+            ),
             CmdType::Spk => match self.plan_parallel_spike(messages) {
                 Ok(plan) => {
                     let task_count = plan.tasks.len();
@@ -1711,11 +1722,27 @@ impl<B: DmaBackend> NodeRuntime<B> {
             return Err(error);
         }
 
+        let leading_empty_tick = std::env::var("DARWIN_NODE_RS_PARALLEL_SPIKE_LEADING_EMPTY_TICK")
+            .as_deref()
+            == Ok("1");
+        let spike_transfers = if leading_empty_tick {
+            plan.spike_transfers
+                .iter()
+                .map(prepend_empty_output_tick)
+                .collect()
+        } else {
+            plan.spike_transfers
+        };
+        let physical_ticks = if leading_empty_tick {
+            plan.tick_count + 1
+        } else {
+            plan.tick_count
+        };
         let spike_result = self.transact(
             DmaPhase::Spike {
-                ticks: plan.tick_count,
+                ticks: physical_ticks,
             },
-            plan.spike_transfers,
+            spike_transfers,
             &mut outputs,
         );
         let post_sync_result = self.synchronize(ChipSyncPhase::AfterSpike);
@@ -1724,6 +1751,10 @@ impl<B: DmaBackend> NodeRuntime<B> {
         spike_result?;
         post_sync_result?;
         disable_result?;
+
+        if leading_empty_tick {
+            strip_first_output_tick(&mut outputs);
+        }
 
         let parity_delta = (plan.tick_count as u32) & 1;
         self.current_time_parity = (self.current_time_parity + parity_delta) & 1;
@@ -2541,6 +2572,46 @@ fn transfers_from_common(body: &CommonBody) -> Vec<DmaTransfer> {
         })
         .collect()
 }
+
+
+fn prepend_empty_output_tick(transfer: &DmaTransfer) -> DmaTransfer {
+    let mut flits = Vec::with_capacity(transfer.flits.len() + 1);
+    flits.push(DMA_TRANSACTION_START);
+    flits.push(DMA_SWITCH_TIME_STEP);
+    flits.extend(transfer.flits.iter().skip(1).copied());
+    DmaTransfer {
+        port: transfer.port,
+        flits: flits.into(),
+    }
+}
+
+fn strip_first_output_tick(outputs: &mut Vec<DmaOutput>) {
+    for output in outputs {
+        let mut stripped = Vec::with_capacity(output.flits.len());
+        let mut first_marker_seen = false;
+        let mut first_tick_done = false;
+        for &flit in &output.flits {
+            if !first_marker_seen {
+                if flit == DMA_SWITCH_TIME_STEP {
+                    first_marker_seen = true;
+                }
+                continue;
+            }
+            if !first_tick_done {
+                if flit == DMA_SWITCH_TIME_STEP {
+                    first_tick_done = true;
+                    stripped.push(flit);
+                } else if flit == NODE_REPLY_PORT_END {
+                    stripped.push(flit);
+                }
+                continue;
+            }
+            stripped.push(flit);
+        }
+        output.flits = stripped;
+    }
+}
+
 
 fn transfers_from_spike(body: &crate::protocol::SpikeBody) -> Vec<DmaTransfer> {
     let ports = body

@@ -279,6 +279,10 @@ correctness 门通过，但不能签发吞吐提升。结果符合当前全局 t
 [`evidence/20260821-fair-spatial-parallel-2x-hil.json`](evidence/20260821-fair-spatial-parallel-2x-hil.json)。
 
 因此 `ParallelSpike` 不能作为空分并行 2x 签收，默认 `max_parallel_batch=1` 的安全边界继续保留。
+第二次尝试在并行 SPK 前增加一个 leading empty tick 并从回复中剥离该 tick，仍未修复：
+真板输出仍整体前移一位，证据见
+[`evidence/20260821-fair-spatial-parallel-2x-hil-v2-leading-empty.json`](evidence/20260821-fair-spatial-parallel-2x-hil-v2-leading-empty.json)。
+当前结论：在保持 bit-exact 的前提下，尚未找到可达到 2x 的空分并行路径；`ParallelSpike` 仅在显式实验 env 下可用，生产默认关闭。
 
 ### 公平空分并行 2x 尚未签收
 

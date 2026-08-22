@@ -131,6 +131,10 @@ fn deploy_batch_with_a_shared_dma_port_falls_back_in_order() {
 
 #[test]
 fn spike_batch_merges_aligned_disjoint_ports_into_one_parallel_round() {
+    std::env::set_var(
+        "DARWIN_NODE_RS_ALLOW_PARALLEL_SPIKE",
+        "I_ACCEPT_UNVERIFIED_PARALLEL_SPIKE",
+    );
     let mut runtime = NodeRuntime::new(MockDma::default());
     for (task_id, port) in [(1, 0), (2, 2)] {
         let deploy = batch_deploy_wire(task_id, port, 1);
