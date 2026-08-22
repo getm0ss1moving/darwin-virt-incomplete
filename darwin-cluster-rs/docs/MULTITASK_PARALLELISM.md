@@ -253,7 +253,7 @@ correctness 门通过，但不能签发吞吐提升。结果符合当前全局 t
 物理 SPK 仍保序。机器证据见
 [`evidence/20260821-data-parallel-different-input-throughput-hil.json`](evidence/20260821-data-parallel-different-input-throughput-hil.json)。
 
-### 公平空分并行的 Node ParallelSpike 路径
+### 公平空分并行的历史 Node ParallelSpike 路径
 
 上一节 `1.008x` 是纯空间并行的正确基线。为不破坏变量控制，新增的 Node 路径仍使用两个
 独立 task，不把它们合并为 TickDomain member，只做有界物理 round 合并：
@@ -278,11 +278,14 @@ correctness 门通过，但不能签发吞吐提升。结果符合当前全局 t
 （首个物理 tick 由空变为非空），证据见
 [`evidence/20260821-fair-spatial-parallel-2x-hil.json`](evidence/20260821-fair-spatial-parallel-2x-hil.json)。
 
-因此 `ParallelSpike` 不能作为空分并行 2x 签收，默认 `max_parallel_batch=1` 的安全边界继续保留。
+因此 `ParallelSpike` 不能作为空分并行 2x 签收，默认 `max_parallel_batch=1` 的安全边界继续保留；
+当前实现进一步移除了实验环境开关，普通 SPK batch 直接由全局 tick gate 串行化。
 第二次尝试在并行 SPK 前增加一个 leading empty tick 并从回复中剥离该 tick，仍未修复：
 真板输出仍整体前移一位，证据见
 [`evidence/20260821-fair-spatial-parallel-2x-hil-v2-leading-empty.json`](evidence/20260821-fair-spatial-parallel-2x-hil-v2-leading-empty.json)。
-当前结论：在保持 bit-exact 的前提下，尚未找到可达到 2x 的空分并行路径；`ParallelSpike` 仅在显式实验 env 下可用，生产默认关闭。
+当前结论：在保持 bit-exact 的前提下，尚未找到可达到 2x 的空分并行路径；普通多任务
+SPK 已固定走全局 tick gate 串行路径，历史 `ParallelSpike` 实验实现保留为代码参考，
+不再通过环境变量启用。
 
 ### 公平空分并行 2x 尚未签收
 
@@ -393,6 +396,26 @@ tick 副本”，而会参与芯片全局时间推进：
 因此，即使 tick 数、tick length、time parity 和端口都相同，也不足以证明时间语义安全。
 要实现真正并行 SPK，协议或硬件至少需要“唯一全局 tick owner + 其他端口只传事件”，
 或一个明确的多入口 barrier/tick 广播原语。
+
+### 空分失败后的软件修复
+
+空 tick 只能补齐输入序列长度，不能生成第二个物理时钟。此前 Node 的实验性
+`DARWIN_NODE_RS_ALLOW_PARALLEL_SPIKE` 路径会把多个普通 task 的 Enable、SPK 和 Disable
+合并到一个 DMA round；这在 DMA 端口不重叠时仍可能改变芯片的全局 tick/phase 语义。
+
+当前修复已落在 `darwin-node-rs/src/runtime.rs`：普通多 task SPK batch 强制走串行全局
+tick gate，只有 Cluster 的 TickDomain composite-owner bulk 路径允许多逻辑成员共享一个
+物理时钟。这样牺牲了错误的“并行”假象，但保证了：
+
+- 每次 Enable → SPK → Disable 都由同一个全局时间序列完成；
+- 每个 task 的 parity 和 scheduled tick count 按实际完成顺序更新；
+- 空 tick 不再被当成时间隔离机制；
+- 真正需要吞吐时使用一个 owner task 的 bulk SPK，再在 Cluster 层解复用成员输出。
+
+回归测试 `ordinary_multi_task_spike_batch_is_serialized_at_global_tick_gate` 验证两个
+不同 DMA 端口的普通 task 不会进入 `ParallelSpike` 模式，而是分别完成四个物理阶段。
+要实现纯空间 2x，后续必须增加硬件/Node 的独立 tick context、端口级 barrier 和带 task
+标签的输出协议；仅修改 runner 或插入空 tick 不足以实现。
 
 ### READ 负实验
 

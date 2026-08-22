@@ -604,11 +604,6 @@ fn claim_batch_port(
 
 
 
-fn parallel_spike_enabled() -> bool {
-    std::env::var("DARWIN_NODE_RS_ALLOW_PARALLEL_SPIKE").as_deref()
-        == Ok("I_ACCEPT_UNVERIFIED_PARALLEL_SPIKE")
-}
-
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1555,34 +1550,18 @@ impl<B: DmaBackend> NodeRuntime<B> {
                 }
                 Err(reason) => self.execute_sequential_batch(messages, reason),
             },
-            CmdType::Spk if !parallel_spike_enabled() => self.execute_sequential_batch(
+            // A physical SPK advances one chip-global tick stream.  Combining
+            // two ordinary tasks here would merge their Enable/Disable flits
+            // and make their phase state look disjoint at the DMA layer while
+            // remaining shared in hardware.  Empty ticks do not create a
+            // second clock domain, so this path is deliberately serialized.
+            // TickDomain's composite-owner bulk path is the only supported
+            // multi-member optimization because it emits one owner clock and
+            // demultiplexes logical outputs above it.
+            CmdType::Spk => self.execute_sequential_batch(
                 messages,
-                "parallel SPK is disabled by default; set DARWIN_NODE_RS_ALLOW_PARALLEL_SPIKE",
+                "ordinary multi-task SPK is serialized: Enable/Disable share the chip-global tick/phase; use TickDomain composite bulk for co-scheduled members",
             ),
-            CmdType::Spk => match self.plan_parallel_spike(messages) {
-                Ok(plan) => {
-                    let task_count = plan.tasks.len();
-                    let started = std::time::Instant::now();
-                    let reports = match self.execute_parallel_spike(plan) {
-                        Ok(reports) => reports.into_iter().map(Ok).collect(),
-                        Err(error) => vec![Err(error); messages.len()],
-                    };
-                    emit(
-                        TraceEvent::new("node", "command_batch")
-                            .command("Spk")
-                            .duration(started)
-                            .detail(format!(
-                                "mode=parallel requests={} tasks={task_count}",
-                                messages.len()
-                            )),
-                    );
-                    BatchExecutionReport {
-                        mode: BatchExecutionMode::ParallelSpike,
-                        reports,
-                    }
-                }
-                Err(reason) => self.execute_sequential_batch(messages, reason),
-            },
             _ => self.execute_sequential_batch(
                 messages,
                 format!("command {command:?} is not parallelizable"),
@@ -2644,7 +2623,7 @@ fn transfers_from_spike(body: &crate::protocol::SpikeBody) -> Vec<DmaTransfer> {
 #[cfg(test)]
 mod tests {
     use super::{
-        transfers_from_spike, DeployBindingTransitionKey, DeployCacheTemplate,
+        transfers_from_spike, BatchExecutionMode, DeployBindingTransitionKey, DeployCacheTemplate,
         DeployDigestTransitionInput, NodeRuntime, DEPLOY_CACHE_MAX_BINDING_TRANSITIONS,
     };
     use crate::deployment_identity::{
@@ -2759,6 +2738,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn ordinary_multi_task_spike_batch_is_serialized_at_global_tick_gate() {
+        let (first_wire, _) = deploy_wire(1, 0, 0x1111);
+        let (second_wire, _) = deploy_wire(2, 2, 0x2222);
+        let mut runtime = NodeRuntime::new(MockDma::default());
+        runtime
+            .execute(&Message::parse(&first_wire).unwrap())
+            .unwrap();
+        runtime
+            .execute(&Message::parse(&second_wire).unwrap())
+            .unwrap();
+
+        let first_body = SpikeBody::new(vec![CommonBody::new(vec![DmaUnit::new(
+            0,
+            vec![0x10],
+        )])])
+        .encode();
+        let second_body = SpikeBody::new(vec![CommonBody::new(vec![DmaUnit::new(
+            2,
+            vec![0x20],
+        )])])
+        .encode();
+        let first = encode_message(CmdType::Spk, &[1_u64 << 50], 0, 0, &first_body);
+        let second = encode_message(CmdType::Spk, &[2_u64 << 50], 0, 0, &second_body);
+        let first = Message::parse(&first).unwrap();
+        let second = Message::parse(&second).unwrap();
+
+        let report = runtime.execute_batch(&[first, second]);
+        assert!(matches!(
+            report.mode,
+            BatchExecutionMode::Sequential { ref reason }
+                if reason.contains("chip-global tick/phase")
+        ));
+        assert_eq!(report.reports.len(), 2);
+        assert_eq!(runtime.backend().rounds.len(), 4);
     }
 
     #[test]

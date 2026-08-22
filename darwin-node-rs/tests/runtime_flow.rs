@@ -130,11 +130,7 @@ fn deploy_batch_with_a_shared_dma_port_falls_back_in_order() {
 }
 
 #[test]
-fn spike_batch_merges_aligned_disjoint_ports_into_one_parallel_round() {
-    std::env::set_var(
-        "DARWIN_NODE_RS_ALLOW_PARALLEL_SPIKE",
-        "I_ACCEPT_UNVERIFIED_PARALLEL_SPIKE",
-    );
+fn spike_batch_with_disjoint_ports_is_serialized_by_global_tick_gate() {
     let mut runtime = NodeRuntime::new(MockDma::default());
     for (task_id, port) in [(1, 0), (2, 2)] {
         let deploy = batch_deploy_wire(task_id, port, 1);
@@ -152,34 +148,28 @@ fn spike_batch_merges_aligned_disjoint_ports_into_one_parallel_round() {
 
     let batch = runtime.execute_batch(&messages);
 
-    assert_eq!(batch.mode, BatchExecutionMode::ParallelSpike);
+    let BatchExecutionMode::Sequential { reason } = batch.mode else {
+        panic!("ordinary multi-task SPK must be serialized");
+    };
+    assert!(reason.contains("chip-global tick/phase"));
     assert!(batch.reports.iter().all(Result::is_ok));
     assert_eq!(
         runtime
             .backend()
             .rounds
             .iter()
-            .map(|round| round.phase.clone())
-            .collect::<Vec<_>>(),
-        vec![
-            DmaPhase::TickLength,
-            DmaPhase::Enable,
-            DmaPhase::Spike { ticks: 3 },
-            DmaPhase::Disable,
-        ]
-    );
-    assert_eq!(
-        runtime
-            .backend()
-            .rounds
-            .iter()
-            .map(|round| round.transfers.len())
-            .collect::<Vec<_>>(),
-        vec![2, 2, 2, 2]
+            .filter(|round| matches!(round.phase, DmaPhase::Spike { ticks: 3 }))
+            .count(),
+        2
     );
     assert_eq!(
         runtime.backend().synchronizations,
-        [ChipSyncPhase::BeforeSpike, ChipSyncPhase::AfterSpike]
+        [
+            ChipSyncPhase::BeforeSpike,
+            ChipSyncPhase::AfterSpike,
+            ChipSyncPhase::BeforeSpike,
+            ChipSyncPhase::AfterSpike
+        ]
     );
     assert_eq!(runtime.current_time_parity(), 1);
     assert_eq!(runtime.task(1).unwrap().time_parity, 1);

@@ -67,6 +67,10 @@ Darwin3
 补测 4/8 步窗口后，基线/候选时间比分别为 `2.782x`（12 事件）和 `4.714x`（24 事件）；
 窗口越大，逐事件提交与同步成本的摊销越充分。
 
+针对“两个 task 同时 Enable 改变全局 tick/phase”这一空分失败根因，Node 已将普通多任务
+SPK batch 固定在全局 tick gate 上串行执行；空 tick 不再被当作独立时钟。多逻辑成员的吞吐
+优化统一走 TickDomain 的单 owner bulk 路径，避免把错误的 DMA 合并误认为真正空分并行。
+
 为达到 `2.0x` 硬目标，Cluster 已增加成员感知的
 `tick_domain_input_spikes_bulk`：两个逻辑副本的一整个 epoch 窗口在 Host 合并为一个物理
 SPK，并用一次 READ 后按成员命名空间解复用。旧的底层 bulk HIL 曾测得 `4.093x`，但新版
@@ -77,9 +81,9 @@ SPK，并用一次 READ 后按成员命名空间解复用。旧的底层 bulk HI
 
 注意：上述 `5.946x` 是 TickDomain 时间窗口批处理结果，不是纯空分并行签收值。
 公平空分并行测试的当前真板基线为 `1.008x`。本仓库已加入 Node 侧有界
-`ParallelSpike` 路径：仅当两个 SPK 任务 tick_length、time_parity、tick_count 全部一致
-且 DMA 端口不相交时合并为一个物理 round；否则自动回退到逐任务串行。该路径的公平
-真板 2x 门尚未执行。
+历史 `ParallelSpike` 路径曾尝试在 tick_length、time_parity、tick_count 一致且 DMA 端口
+不相交时合并物理 round，但真板证明 Enable/phase 仍共享全局时钟。当前普通多任务 SPK
+统一经过全局 tick gate 串行执行；多成员吞吐只使用 TickDomain 单 owner bulk。
 
 
 ## 离线构建和验证
